@@ -58,7 +58,7 @@ take_lock() {
     echo $$ > "$LOCK/pid"
     trap release EXIT
 }
-# release: the lock, if still this guard's, and the snapshot of a recheck (below).
+# release: the lock, if still this guard's, and the guard's snapshot of the staged file (below).
 SNAPSHOT=""
 release() {
     if [ "$(cat "$LOCK/pid" 2>/dev/null)" = "$$" ]; then
@@ -124,7 +124,7 @@ fi
 
 if [ ! -f "$STAGED" ]; then
     if [ -n "$GUARD_RECHECK" ]; then
-        # A recheck, and a newer render was promoted meanwhile: nothing to do.
+        # A recheck, and the held render was rejected meanwhile: nothing to do.
         exit 0
     fi
     echo "guard: error: staged file '$STAGED' does not exist" >&2
@@ -133,12 +133,21 @@ fi
 
 take_lock || exit 1
 
-# A recheck works on a snapshot of the staged file: consul-template may replace the staged
-# file at any moment outside the lock, and the guard reads it more than once. It checks only
-# the render that is held, which the mark of the hold names by its hash (6.): a newer render
-# is consul-template's own command's to check, which waits on the lock, and a recheck that
-# finds one leaves quietly. The original is removed after a promotion only if it is still what
-# was promoted.
+# The staged file can have gone while a recheck waited for the lock: the guard that held it
+# rejected that render and took the staged file away (see the end). Nothing to do then.
+if [ -n "$GUARD_RECHECK" ] && [ ! -f "$STAGED" ]; then
+    exit 0
+fi
+
+# The guard works on a snapshot of the staged file and leaves the staged file itself alone
+# (#163). The staged file is consul-template's destination, and consul-template tells a changed
+# render from an unchanged one by comparing it with that file: were it moved away, every render
+# would count as a change and run the guard, and APISIX would reload, every few seconds. The
+# snapshot also keeps the file the guard checks from changing under it, since consul-template
+# may replace the staged file at any moment outside the lock. A recheck checks only the render
+# that is held, which the mark of the hold names by its hash (6.): a newer render is
+# consul-template's own command's to check, which waits on the lock, and a recheck that finds
+# one leaves quietly.
 EMPTY_SINCE="$TARGET.empty-since"
 # hash <file>: names a rendered file.
 hash() {
@@ -146,23 +155,26 @@ hash() {
     sha256sum < "$hash_file" | cut -c1-64
 }
 ORIGINAL="$STAGED"
+SNAPSHOT="$STAGED.guard"
+cp -p "$ORIGINAL" "$SNAPSHOT"
+STAGED="$SNAPSHOT"
 if [ -n "$GUARD_RECHECK" ]; then
-    SNAPSHOT="$STAGED.recheck"
-    cp "$STAGED" "$SNAPSHOT"
-    STAGED="$SNAPSHOT"
     if [ "$(cut -d' ' -f2 "$EMPTY_SINCE" 2>/dev/null)" != "$(hash "$STAGED")" ]; then
         exit 0
     fi
+elif [ ! -e "$EMPTY_SINCE" ] && [ -f "$TARGET" ] && cmp -s "$STAGED" "$TARGET"; then
+    # The render is the file APISIX already runs. consul-template does not run the guard for an
+    # unchanged render while its staged file is in place; this is for when that file was lost,
+    # as on a volume that kept apisix.yaml but not the staged file. During a hold the render
+    # goes on below, which ends the hold and reports it.
+    echo "guard: '$ORIGINAL' is the file APISIX already runs; nothing to promote"
+    exit 0
 fi
 
-# promote: the staged file (a recheck's snapshot) becomes the target; the original staged file
-# goes too, unless a newer render replaced it meanwhile.
+# promote: the snapshot becomes the target, by a rename, so APISIX never reads half a file.
 promote() {
     mv -f "$STAGED" "$TARGET"
     SNAPSHOT=""
-    if [ "$ORIGINAL" != "$TARGET" ] && [ -f "$ORIGINAL" ] && cmp -s "$ORIGINAL" "$TARGET"; then
-        rm -f "$ORIGINAL"
-    fi
 }
 # route_ids <file>: the IDs of the routes, from the items of the top-level routes section only
 # (global_rules has IDs too).
@@ -235,33 +247,33 @@ reject() {
 }
 
 if [ ! -s "$STAGED" ]; then
-    reject "staged file '$STAGED' is empty"
+    reject "staged file '$ORIGINAL' is empty"
 fi
 
 # 1. Ensure file write is complete (ends with #END marker).
 if ! tail -n 5 "$STAGED" | grep -q '^#END'; then
-    reject "staged file '$STAGED' is incomplete (missing #END marker)"
+    reject "staged file '$ORIGINAL' is incomplete (missing #END marker)"
 fi
 
 # 2. Ensure routes block exists.
 if ! grep -q '^[[:space:]]*routes:' "$STAGED"; then
-    reject "staged file '$STAGED' has no routes section"
+    reject "staged file '$ORIGINAL' has no routes section"
 fi
 
 # 3. Ensure client-facing route exists (prevents dropping client route on empty/broken catalog).
 if ! grep -E -q '^[[:space:]]*- id: *"client"' "$STAGED" && ! grep -E -q '^[[:space:]]*- id: *client' "$STAGED"; then
-    reject "staged file '$STAGED' is missing required client route (id: client)"
+    reject "staged file '$ORIGINAL' is missing required client route (id: client)"
 fi
 
 # 4. Ensure fallback no-backend route exists.
 if ! grep -E -q '^[[:space:]]*- id: *"no-backend"' "$STAGED" && ! grep -E -q '^[[:space:]]*- id: *no-backend' "$STAGED"; then
-    reject "staged file '$STAGED' is missing required fallback route (id: no-backend)"
+    reject "staged file '$ORIGINAL' is missing required fallback route (id: no-backend)"
 fi
 
 # 5. Check for duplicate route IDs.
 DUPLICATES=$(grep -E '^[[:space:]]*- id:' "$STAGED" | awk '{print $NF}' | sort | uniq -d || true)
 if [ -n "$DUPLICATES" ]; then
-    reject "staged file '$STAGED' contains duplicate route IDs: $(echo "$DUPLICATES" | tr '\n' ' ')"
+    reject "staged file '$ORIGINAL' contains duplicate route IDs: $(echo "$DUPLICATES" | tr '\n' ' ')"
 fi
 
 CONTROL="${GUARD_CONTROL_URL:-http://127.0.0.1:9090}"
@@ -381,9 +393,19 @@ fi
 # so APISIX loads it again. The counts of the rejected file are taken first, so that nothing
 # is copied beyond the previous file: the volume is small.
 REJECTED_COUNTS=$(counts "$TARGET")
+REJECTED_HASH=$(hash "$TARGET")
 cp "$LAST_GOOD" "$TARGET.restore"
 mv -f "$TARGET.restore" "$TARGET"
 rm -f "$LAST_GOOD"
+# The rejected render leaves the staged file, so that consul-template writes it again when its
+# container restarts and runs the guard on it: that is the retry. Left in place, it would count
+# as unchanged and never be checked again. A newer render found in its place stays. One that
+# replaces it between the hash and the removal goes with it; nothing is lost by that, since
+# the guard fails below, consul-template exits, and the restarted container renders again from
+# what Consul and Vault hold then.
+if [ -f "$ORIGINAL" ] && [ "$(hash "$ORIGINAL")" = "$REJECTED_HASH" ]; then
+    rm -f "$ORIGINAL"
+fi
 WHY="APISIX did not load these routes of the new file: $(echo "$MISSING" | tr '\n' ' '); the previous file is back in place (see APISIX's log for the schema error)"
 echo "guard: error: $WHY" >&2
 report rejected "$WHY" $REJECTED_COUNTS || true
