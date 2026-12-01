@@ -397,9 +397,12 @@ REJECTED_HASH=$(hash "$TARGET")
 cp "$LAST_GOOD" "$TARGET.restore"
 mv -f "$TARGET.restore" "$TARGET"
 rm -f "$LAST_GOOD"
-# The rejected render leaves the staged file, unless a newer render replaced it meanwhile, so
-# that consul-template writes it again when its container restarts and runs the guard on it:
-# that is the retry. Left in place, it would count as unchanged and never be checked again.
+# The rejected render leaves the staged file, so that consul-template writes it again when its
+# container restarts and runs the guard on it: that is the retry. Left in place, it would count
+# as unchanged and never be checked again. A newer render found in its place stays. One that
+# replaces it between the hash and the removal goes with it; nothing is lost by that, since
+# the guard fails below, consul-template exits, and the restarted container renders again from
+# what Consul and Vault hold then.
 if [ -f "$ORIGINAL" ] && [ "$(hash "$ORIGINAL")" = "$REJECTED_HASH" ]; then
     rm -f "$ORIGINAL"
 fi
