@@ -34,6 +34,16 @@ if ! grep -q 'id: client' "$TARGET"; then
   echo "FAIL: valid file was not promoted" >&2
   exit 1
 fi
+# The staged file is consul-template's destination, which it compares a new render with: it
+# stays where it is, or every render would count as a change (#163).
+cmp -s "$STAGED" "$TARGET" || { echo "FAIL: the staged file was not left in place as it was promoted" >&2; exit 1; }
+[[ ! -e "$STAGED.guard" ]] || { echo "FAIL: the snapshot was left behind" >&2; exit 1; }
+echo "== guard.sh: a render that is the file APISIX already runs is not promoted again"
+touch -d @1700000000 "$TARGET"
+out=$("$GUARD" "$STAGED" "$TARGET" 2>&1) || { echo "FAIL: an unchanged render failed: $out" >&2; exit 1; }
+[[ "$(stat -c %Y "$TARGET")" == 1700000000 ]] || { echo "FAIL: an unchanged render was promoted again" >&2; exit 1; }
+grep -q 'nothing to promote' <<< "$out" || { echo "FAIL: no word that nothing was promoted: $out" >&2; exit 1; }
+[[ ! -e "$STAGED.guard" ]] || { echo "FAIL: the snapshot was left behind" >&2; exit 1; }
 
 echo "== guard.sh: incomplete file (missing #END)"
 echo "$GOOD_CONFIG" > "$TARGET"
@@ -201,7 +211,7 @@ out=$(GUARD_RECHECK=1 GUARD_VERIFY_TIMEOUT=1 "$GUARD" "$STAGED" "$TARGET" 2>&1) 
 [[ -z "$out" ]] || { echo "FAIL: a recheck that finds a newer render is not quiet: $out" >&2; exit 1; }
 grep -q '# newer' "$STAGED" || { echo "FAIL: the newer render was consumed by the recheck" >&2; exit 1; }
 [[ -f "$TARGET.empty-since" ]] || { echo "FAIL: the recheck ended the hold" >&2; exit 1; }
-[[ ! -e "$STAGED.recheck" ]] || { echo "FAIL: the snapshot was left behind" >&2; exit 1; }
+[[ ! -e "$STAGED.guard" ]] || { echo "FAIL: the snapshot was left behind" >&2; exit 1; }
 # consul-template's own command then checks the newer render, which ends the hold.
 "$GUARD" "$STAGED" "$TARGET" >/dev/null 2>&1 || { echo "FAIL: the newer render failed" >&2; exit 1; }
 grep -q '# newer' "$TARGET" || { echo "FAIL: the newer render was not promoted" >&2; exit 1; }
@@ -225,6 +235,7 @@ grep -q '# still empty, rendered again' "$TARGET" || { echo "FAIL: the recheck d
 unset GUARD_EMPTY_GRACE
 
 echo "== guard.sh: a recheck with nothing staged is quiet"
+rm -f "$STAGED"
 out=$(GUARD_RECHECK=1 "$GUARD" "$STAGED" "$TARGET" 2>&1) || { echo "FAIL: a recheck with nothing staged failed: $out" >&2; exit 1; }
 [[ -z "$out" ]] || { echo "FAIL: a recheck with nothing staged is not quiet: $out" >&2; exit 1; }
 
@@ -305,6 +316,9 @@ if out=$("$GUARD" "$STAGED" "$TARGET" 2>&1); then
 fi
 [[ "$(cat "$TARGET")" = "$PREVIOUS" ]] || { echo "FAIL: the previous file was not put back" >&2; exit 1; }
 grep -q "$QWEN3_ROUTE" <<< "$out" || { echo "FAIL: the error does not name the route: $out" >&2; exit 1; }
+# consul-template writes the rejected render again when its container restarts, and runs the
+# guard on it, only if the staged file is gone.
+[[ ! -e "$STAGED" ]] || { echo "FAIL: the staged file of a render APISIX rejected was left in place, so it is never retried" >&2; exit 1; }
 
 echo "== guard.sh: APISIX still runs the previous file"
 echo "$PREVIOUS" > "$TARGET"
@@ -320,6 +334,8 @@ fi
 echo "== guard.sh: a new file with the same modification time as the current one"
 stage
 cp -p "$STAGED" "$TARGET"
+echo "# current" >> "$TARGET"
+touch -d @1700000100 "$TARGET"
 "$GUARD" "$STAGED" "$TARGET" >/dev/null 2>&1 || true
 [[ "$(stat -c %Y "$TARGET")" -gt 1700000100 ]] || { echo "FAIL: the new file is not newer than the current one" >&2; exit 1; }
 
@@ -398,6 +414,9 @@ EOF
 "$GUARD" "$STAGED" "$TARGET" >/dev/null 2>&1 || true # the Control API is gone: promoted with a warning
 grep -q '"result":"promoted","reason":"","backends":2,"models":2}' "$REPORTS" || { echo "FAIL: the promoted render was not reported with its backends and models: $(cat "$REPORTS")" >&2; exit 1; }
 grep -q '^/v1/render {"id":"[0-9]*-[0-9a-f]*","ts":"[0-9T:-]*Z",' "$REPORTS" || { echo "FAIL: the report has no time or went to the wrong path: $(cat "$REPORTS")" >&2; exit 1; }
+echo "== guard.sh: the same render twice is promoted and reported once"
+"$GUARD" "$STAGED" "$TARGET" >/dev/null 2>&1 || { echo "FAIL: the unchanged render failed" >&2; exit 1; }
+[[ "$(grep -c . "$REPORTS")" == 1 ]] || { echo "FAIL: an unchanged render was reported again: $(cat "$REPORTS")" >&2; exit 1; }
 
 echo "== guard.sh: a rejected render is reported with the reason"
 : > "$REPORTS"
@@ -489,10 +508,11 @@ for _ in $(seq 1 20); do curl -s -o /dev/null -X POST "http://127.0.0.1:$SPORT/"
 export AISA_RENDER_URI="http://127.0.0.1:1/v1/render"
 rm -rf "$TARGET.reports"
 echo "$PREVIOUS" > "$TARGET"
-for i in 1 2 3; do stage; "$GUARD" "$STAGED" "$TARGET" >/dev/null 2>&1; done
+for i in 1 2 3; do echo "$PREVIOUS" > "$TARGET"; stage; "$GUARD" "$STAGED" "$TARGET" >/dev/null 2>&1; done
 [[ "$(ls "$TARGET.reports" | grep -c "$REPORT_FILES")" == 3 ]] || { echo "FAIL: 3 reports should wait" >&2; exit 1; }
 export AISA_RENDER_URI="http://127.0.0.1:$SPORT/v1/render"
 : > "$REPORTS"
+echo "$PREVIOUS" > "$TARGET"
 stage
 started=$(date +%s)
 "$GUARD" "$STAGED" "$TARGET" >/dev/null 2>&1 || { echo "FAIL: the render failed with a slow aisa" >&2; exit 1; }

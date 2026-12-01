@@ -6,6 +6,10 @@ The format is based on Keep a Changelog and follows semantic versioning.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The APISIX proxy no longer reloads its config every few seconds** (`proxies/apisix/guard.sh`, [#163](https://github.com/hlan-net/aisa/issues/163)): `guard.sh` moved consul-template's staged file away when it promoted a render, so consul-template had nothing to compare the next render with and took every render for a change. Each poll of a provider key in Vault's KV v2, every 10 s, ran the guard, reported a render to aisa and reloaded APISIX; on a Raspberry Pi 4 the `consul-template` container used about half a core. The guard now checks and promotes a snapshot and leaves the staged file in place, so it runs only when a route, a key or a backend changes; a render that is the file APISIX already runs is not promoted again. A key rotated in Vault reaches APISIX as fast as before. Upgrading the proxy's chart is enough.
+
 ### Changed
 
 - **The first work that is ready to implement** (`ROADMAP.md`): three rows of the direction are Ready, each with an issue written with the template and approved by the maintainer: a warning for a replaced key ([#149](https://github.com/hlan-net/aisa/issues/149)), a `Model` that says whether it is metered ([#150](https://github.com/hlan-net/aisa/issues/150)) and an endpoint where a consumer reads its own quota and budget ([#151](https://github.com/hlan-net/aisa/issues/151)). Group budgets have a section of their own with a row for each of six PRs ([#152](https://github.com/hlan-net/aisa/issues/152) to [#157](https://github.com/hlan-net/aisa/issues/157)), approved as well. Ready now also means that the maintainer has approved the issue's decisions. Nothing changes in aisa.

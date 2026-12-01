@@ -323,6 +323,8 @@ guard() {
 # The directory APISIX runs on now: the one of the last render above.
 dir="$OUT/reachable-again"
 cp "$dir/apisix.yaml" "$OUT/previous.yaml"
+# consul-template's staged file stays after a render (#163), owned by its container's user.
+rm -f "$dir/apisix.yaml.staged"
 # A model route that APISIX's schema rejects: a provider ai-proxy-multi does not know.
 awk '/^  - id: "model-qwen3"$/ { f = 1 } /^  - id: / && !/"model-qwen3"/ { f = 0 }
      f && /provider: "openai-compatible"/ { sub(/openai-compatible/, "no-such-provider") } { print }' \
@@ -340,7 +342,9 @@ ok "guard.sh: the previous file is back"
 expect "guard.sh: the rejected render is reported" "rejected 2 3" "$(renders | tail -n1)"
 sleep 2 # APISIX loads the restored file
 one "served after the rejected file" dev-key-chat-ui qwen3 200 chat-ui
-cp "$OUT/previous.yaml" "$dir/apisix.yaml.staged"
+# The previous file is back in place, and a render that is the file APISIX already runs is not
+# promoted again: this one differs from it by a comment.
+awk '/^#END$/ { print "# rendered again" } { print }' "$OUT/previous.yaml" > "$dir/apisix.yaml.staged"
 chmod 666 "$dir/apisix.yaml.staged"
 sleep 1
 out=$(guard "$dir" 2>&1) || fail "guard.sh rejected a file APISIX loads: $out"
