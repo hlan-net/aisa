@@ -58,7 +58,7 @@ take_lock() {
     echo $$ > "$LOCK/pid"
     trap release EXIT
 }
-# release: the lock, if still this guard's, and the snapshot of a recheck (below).
+# release: the lock, if still this guard's, and the guard's snapshot of the staged file (below).
 SNAPSHOT=""
 release() {
     if [ "$(cat "$LOCK/pid" 2>/dev/null)" = "$$" ]; then
@@ -132,6 +132,12 @@ if [ ! -f "$STAGED" ]; then
 fi
 
 take_lock || exit 1
+
+# The staged file can have gone while a recheck waited for the lock: the guard that held it
+# rejected that render and took the staged file away (see the end). Nothing to do then.
+if [ -n "$GUARD_RECHECK" ] && [ ! -f "$STAGED" ]; then
+    exit 0
+fi
 
 # The guard works on a snapshot of the staged file and leaves the staged file itself alone
 # (#163). The staged file is consul-template's destination, and consul-template tells a changed

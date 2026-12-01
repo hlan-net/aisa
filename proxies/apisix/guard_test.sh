@@ -239,6 +239,25 @@ rm -f "$STAGED"
 out=$(GUARD_RECHECK=1 "$GUARD" "$STAGED" "$TARGET" 2>&1) || { echo "FAIL: a recheck with nothing staged failed: $out" >&2; exit 1; }
 [[ -z "$out" ]] || { echo "FAIL: a recheck with nothing staged is not quiet: $out" >&2; exit 1; }
 
+echo "== guard.sh: a recheck whose staged file goes while it waits for the lock is quiet"
+with_models "$TARGET"
+without_models "$STAGED"
+sleep 300 &
+HOLDER=$!
+mkdir "$TARGET.lock" && echo "$HOLDER" > "$TARGET.lock/pid"
+GUARD_RECHECK=1 GUARD_LOCK_WAIT=10 "$GUARD" "$STAGED" "$TARGET" > "$TMPDIR/recheck.out" 2>&1 &
+RECHECK=$!
+sleep 1
+# The guard that holds the lock rejects the render and takes the staged file away.
+rm -f "$STAGED"
+kill "$HOLDER"; wait "$HOLDER" 2>/dev/null || true
+wait "$RECHECK" || { echo "FAIL: the recheck failed when its staged file went: $(cat "$TMPDIR/recheck.out")" >&2; exit 1; }
+if grep -v 'taking over the lock' "$TMPDIR/recheck.out" | grep -q .; then
+  echo "FAIL: the recheck whose staged file went is not quiet: $(cat "$TMPDIR/recheck.out")" >&2
+  exit 1
+fi
+[[ ! -d "$TARGET.lock" ]] || { echo "FAIL: the lock was not released" >&2; exit 1; }
+
 echo "== guard.sh: model routes come back during a hold"
 export GUARD_EMPTY_GRACE=60
 with_models "$TARGET"
