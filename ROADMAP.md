@@ -118,7 +118,7 @@ A consumer names a group (a business area, an environment), and a group has a mo
 
 | PR | Issue | Scope | Depends on | State |
 |----|-------|-------|------------|-------|
-| 1 | [#152](https://github.com/hlan-net/aisa/issues/152) | `group` in a consumer's declaration: parsed, validated, shown in the admin list | — | In review |
+| 1 | [#152](https://github.com/hlan-net/aisa/issues/152) | `group` in a consumer's declaration: parsed, validated, shown in the admin list | — | In review ([#167](https://github.com/hlan-net/aisa/pull/167)) |
 | 2 | [#153](https://github.com/hlan-net/aisa/issues/153) | `aisa/budgets/groups/<group>`: counters, persisted totals, the decision (429 `group_budget_exhausted` or a downgrade), the ledger's charge, the smallest remaining budget in the header | 1 | Ready |
 | 3 | [#154](https://github.com/hlan-net/aisa/issues/154) | `aisa_group_tokens_total`, `aisa_group_cost_total`, the alert at the soft limit, the dashboard | 2 | Ready |
 | 4 | [#155](https://github.com/hlan-net/aisa/issues/155) | A consumer's group and the groups' budgets in `/admin` and its API | 2 | Ready |
