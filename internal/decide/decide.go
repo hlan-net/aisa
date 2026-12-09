@@ -119,7 +119,7 @@ func (h *Handler) decide(w http.ResponseWriter, r *http.Request) string {
 	reqID := r.Header.Get(HeaderRequestID)
 	log := h.log.With("request_id", reqID)
 
-	consumer, d := h.authenticate(r, log)
+	consumer, d := h.authenticate(r, log, true)
 	if d != nil {
 		return h.deny(w, log, metrics.ConsumerUnknown, *d)
 	}
@@ -183,8 +183,9 @@ func (rt *route) downgrade(h *Handler, to string) {
 }
 
 // authenticate returns the consumer of the request's key, or the denial of a request without
-// one that aisa knows.
-func (h *Handler) authenticate(r *http.Request, log *slog.Logger) (consumers.Consumer, *denial) {
+// one that aisa knows. A decision passes timed to observe the lookup as its consumer stage; other
+// callers do not, so the stage histogram stays the decision's own.
+func (h *Handler) authenticate(r *http.Request, log *slog.Logger, timed bool) (consumers.Consumer, *denial) {
 	key, ok := bearer(r.Header.Get("Authorization"))
 	if !ok {
 		d := denyAuth("missing or malformed credential: want Authorization: Bearer <key>")
@@ -192,7 +193,9 @@ func (h *Handler) authenticate(r *http.Request, log *slog.Logger) (consumers.Con
 	}
 	stage := time.Now()
 	consumer, res := h.consumers.Lookup(r.Context(), key)
-	h.metrics.DecideStageDuration.WithLabelValues(metrics.StageConsumer).Observe(time.Since(stage).Seconds())
+	if timed {
+		h.metrics.DecideStageDuration.WithLabelValues(metrics.StageConsumer).Observe(time.Since(stage).Seconds())
+	}
 	switch res {
 	case consumers.Unavailable:
 		// Fail closed: without current consumers aisa cannot tell a valid key from a revoked one.

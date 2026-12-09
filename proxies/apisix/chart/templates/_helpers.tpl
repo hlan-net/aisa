@@ -49,6 +49,8 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | 
   value: {{ required "global.consul.addr is required: the address of Consul" .Values.global.consul.addr | quote }}
 - name: AISA_DECIDE_URI
   value: {{ printf "%s/v1/decide" (include "proxy.aisaURL" .) | quote }}
+- name: AISA_LIMITS_URI
+  value: {{ printf "%s/v1/limits" (include "proxy.aisaURL" .) | quote }}
 - name: AISA_USAGE_URI
   value: {{ printf "%s/v1/usage" (include "proxy.aisaURL" .) | quote }}
 - name: AISA_RENDER_URI

@@ -114,6 +114,7 @@ expect "a route for the paid model" '^  - id: "model-cloud-large"$'
 expect "a fail-open route for the local model" '^  - id: "fail-open-qwen3"$'
 expect "the gateway's metrics for every route" '^      prometheus: {}$'
 expect "the model list route" '^  - id: models$'
+expect "the limits route" '^  - id: limits$'
 expect "the model list names the local model" '\\"id\\":\\"qwen3\\"'
 expect "the model list names the paid model" '\\"id\\":\\"cloud-large\\"'
 expect "the model list escapes a dollar in a name" '\\"id\\":\\"vendor/\\\\u0024model\\"'
@@ -216,5 +217,18 @@ for id in render-test-minted-no-field render-test-minted-no-key-field render-tes
     fi
 done
 echo "ok: a backend whose credential cannot be read from key_path serves nothing"
+
+# A consumer's own quota and budget (#151): aisa answers, at the URI the default names, with
+# the client's key and nothing else of the client's, and no usage event reports it.
+expect_in_route "the limits route takes the consumer's path" 'limits' '^    uri: /v1/aisa/limits$'
+expect_in_route "the limits route asks aisa's limits endpoint" 'limits' 'request_uri("http://aisa:8080/v1/limits",'
+expect_in_route "the limits route sends aisa the client's key" 'limits' 'headers\["Authorization"\] = auth'
+expect_in_route "the limits route answers 503 aisa_unreachable without aisa" 'limits' 'type = "aisa_unreachable"'
+expect_in_route "the limits route's answers are not cached" 'limits' 'set_header("Cache-Control", "no-store")'
+# Read whole, not piped into grep -q: with pipefail, a match would fail the pipe and pass this.
+if grep -q 'http-logger' <<<"$(route 'limits')"; then
+    fail "the limits route reports a usage event"
+fi
+echo "ok: the limits route reports no usage event"
 
 echo "ok: all render tests passed"

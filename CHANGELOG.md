@@ -6,6 +6,10 @@ The format is based on Keep a Changelog and follows semantic versioning.
 
 ## [Unreleased]
 
+### Added
+
+- **A consumer reads its own quota and budget** (`GET /v1/aisa/limits` through the proxy, `GET /v1/limits` on aisa, [#151](https://github.com/hlan-net/aisa/issues/151)): with its key, an application learns what is left of its hourly token quota and its monthly budget without spending tokens, as JSON: `quota` (`tokens_per_hour`, `remaining`, `reset_seconds`) and `budget` (`monthly_tokens`, `spent`, `remaining`, `period`, `on_exhausted`). The numbers are those the decision's headers carry at that moment; `quota` is `null` when quotas are off or Redis did not answer, `budget` when the consumer has none. The request is no decision: it uses no tokens, is counted against no quota and reports no usage event; it is counted in the new `aisa_limits_requests_total{consumer,result}`. The APISIX proxy passes the request on with the client's `Authorization` and nothing else of the client's, and answers 503 `aisa_unreachable` when aisa is down; it finds aisa at the new `AISA_LIMITS_URI`, which the chart sets. An addition to contract 1 (`PROXY_CONTRACT.md`, A consumer's own limits); upgrading both charts is enough.
+
 ### Fixed
 
 - **The APISIX proxy no longer reloads its config every few seconds** (`proxies/apisix/guard.sh`, [#163](https://github.com/hlan-net/aisa/issues/163)): `guard.sh` moved consul-template's staged file away when it promoted a render, so consul-template had nothing to compare the next render with and took every render for a change. Each poll of a provider key in Vault's KV v2, every 10 s, ran the guard, reported a render to aisa and reloaded APISIX; on a Raspberry Pi 4 the `consul-template` container used about half a core. The guard now checks and promotes a snapshot and leaves the staged file in place, so it runs only when a route, a key or a backend changes; a render that is the file APISIX already runs is not promoted again. A key rotated in Vault reaches APISIX as fast as before. Upgrading the proxy's chart is enough.

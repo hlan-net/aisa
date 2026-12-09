@@ -33,7 +33,7 @@ type Config struct {
 // Record is one request received by the stub, as returned by /debug/requests.
 type Record struct {
 	Time    time.Time         `json:"time"`
-	Kind    string            `json:"kind"` // "decide", "usage" or "render"
+	Kind    string            `json:"kind"` // "decide", "limits", "usage" or "render"
 	Method  string            `json:"method"`
 	Path    string            `json:"path"`
 	Headers map[string]string `json:"headers"`
@@ -80,6 +80,7 @@ func (s *server) handler() http.Handler {
 	// forward-auth implementations differ in method; accept both.
 	mux.HandleFunc("POST /v1/decide", s.decide)
 	mux.HandleFunc("GET /v1/decide", s.decide)
+	mux.HandleFunc("GET /v1/limits", s.limits)
 	mux.HandleFunc("POST /v1/usage", s.usage)
 	mux.HandleFunc("POST /v1/render", s.render)
 	mux.HandleFunc("GET /debug/requests", s.listRecords)
@@ -143,6 +144,40 @@ func (s *server) decideInto(rec *Record, r *http.Request, body []byte, h http.He
 		h.Set("X-Aisa-Request-Id", id)
 	}
 	return http.StatusOK
+}
+
+// limits answers a consumer's GET /v1/limits with the numbers the stub's decisions carry as
+// headers, and 0 remaining for a consumer it denies. It has no quota or budget of its own.
+func (s *server) limits(w http.ResponseWriter, r *http.Request) {
+	rec, _, err := s.newRecord(r, "limits")
+	if err != nil {
+		devutil.WriteOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "unreadable_body", err.Error())
+		return
+	}
+	key, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	consumer, known := s.cfg.Keys[strings.TrimSpace(key)]
+	if !ok || !known {
+		rec.Status = http.StatusUnauthorized
+		s.store(rec)
+		devutil.WriteOpenAIError(w, rec.Status, "invalid_request_error", "invalid_api_key", "unknown or invalid consumer key")
+		return
+	}
+	rec.Status, rec.Consumer = http.StatusOK, consumer
+	s.store(rec)
+	quota, budget := int64(200000), int64(1000000)
+	if slices.Contains(s.cfg.Deny, consumer) {
+		quota, budget = 0, 0
+	}
+	// As aisa answers: the limits change with each request.
+	w.Header().Set("Cache-Control", "no-store")
+	devutil.WriteJSON(w, http.StatusOK, map[string]any{
+		"consumer": consumer,
+		"quota":    map[string]int64{"tokens_per_hour": 200000, "remaining": quota, "reset_seconds": 3600},
+		"budget": map[string]any{
+			"monthly_tokens": 1000000, "spent": 1000000 - budget, "remaining": budget,
+			"period": s.cfg.Now().UTC().Format("2006-01"), "on_exhausted": "reject",
+		},
+	})
 }
 
 // requestedModel finds the model name in the requested-model header or in a JSON request body.

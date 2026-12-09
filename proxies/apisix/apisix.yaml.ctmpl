@@ -5,6 +5,7 @@
 #   client                   the client-facing route of POST /v1/chat/completions and /v1/embeddings:
 #                            pre-step, forward-auth, then internal listener
 #   models                   GET /v1/models: the models on offer, answered by the gateway itself
+#   limits                   GET /v1/aisa/limits: the consumer's own quota and budget, answered by aisa
 #   model-<name>             normal chat route per model on the internal listener (matched by X-Aisa-Model)
 #   fail-open-<name>         fail-open chat route for models with fail_policy="open" when aisa is unreachable
 #   embed-model-<name>       the same two for /v1/embeddings: a backend is called on the path the
@@ -272,6 +273,42 @@ routes:
           # shape. fault-injection resolves $name as an APISIX variable in the body at request
           # time, so a dollar in a name is written as the JSON escape \u0024, which it leaves alone.
           body: {{ sprig_dict "object" "list" "data" $models | toJSON | regexReplaceAll "\\$" "\\u0024" | toJSON }}
+
+  # A consumer's own quota and budget (#151): aisa answers, with the client's key and nothing else
+  # of the client's. It uses no tokens, so it is no decision and reports no usage event. When aisa
+  # cannot be reached the answer is 503 aisa_unreachable, as for a model that does not fail open.
+  - id: limits
+    uri: /v1/aisa/limits
+    methods: [GET]
+    vars: [["server_port", "==", "9080"]]
+    plugins:
+      serverless-pre-function:
+        phase: access
+        functions:
+          - |
+            return function(conf, ctx)
+              local core = require("apisix.core")
+              local httpc = require("resty.http").new()
+              httpc:set_timeout(3000)
+              local headers = {["X-Request-Id"] = ngx.var.request_id}
+              -- nginx's own variable: not bounded by the 100 headers ngx.req.get_headers reads.
+              local auth = ngx.var.http_authorization
+              if auth then
+                headers["Authorization"] = auth
+              end
+              local res, err = httpc:request_uri({{ or (env "AISA_LIMITS_URI") "http://aisa:8080/v1/limits" | toJSON }},
+                {method = "GET", headers = headers})
+              core.response.set_header("X-Aisa-Request-Id", ngx.var.request_id)
+              -- Every answer, the proxy's own 503 too: the limits change with each request.
+              core.response.set_header("Cache-Control", "no-store")
+              if not res then
+                core.log.warn("aisa is unreachable for limits: ", err)
+                core.response.set_header("Content-Type", "application/json")
+                return 503, {error = {message = "aisa is unreachable", type = "aisa_unreachable"}}
+              end
+              core.response.set_header("Content-Type", res.headers["Content-Type"] or "application/json")
+              return res.status, res.body
+            end
 
 {{- /* Each model on both paths: a chat model asked for embeddings gets its backend's answer. */}}
 {{- range $embed := sprig_list false true }}

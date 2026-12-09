@@ -50,4 +50,34 @@ routes:
           status: $status
           consumer: $http_x_aisa_consumer
           model: $http_x_aisa_model
+  # A consumer's own quota and budget (#151), as proxies/apisix/apisix.yaml.ctmpl serves it: aisa
+  # answers, with the client's key and nothing else of the client's, and no usage event is sent.
+  - id: limits
+    uri: /v1/aisa/limits
+    methods: [GET]
+    plugins:
+      serverless-pre-function:
+        phase: access
+        functions:
+          - |
+            return function(conf, ctx)
+              local core = require("apisix.core")
+              local httpc = require("resty.http").new()
+              httpc:set_timeout(3000)
+              local headers = {["X-Request-Id"] = ngx.var.request_id}
+              local auth = ngx.var.http_authorization
+              if auth then
+                headers["Authorization"] = auth
+              end
+              local res, err = httpc:request_uri("http://stub-aisa:8080/v1/limits", {method = "GET", headers = headers})
+              core.response.set_header("X-Aisa-Request-Id", ngx.var.request_id)
+              -- Every answer, the proxy's own 503 too: the limits change with each request.
+              core.response.set_header("Cache-Control", "no-store")
+              if not res then
+                core.response.set_header("Content-Type", "application/json")
+                return 503, {error = {message = "aisa is unreachable", type = "aisa_unreachable"}}
+              end
+              core.response.set_header("Content-Type", res.headers["Content-Type"] or "application/json")
+              return res.status, res.body
+            end
 #END

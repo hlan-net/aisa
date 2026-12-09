@@ -22,6 +22,7 @@ The proxy serves the OpenAI-compatible API, and these paths of it:
 - `POST /v1/chat/completions`, streamed or not, through aisa's decision
 - `POST /v1/embeddings`, through aisa's decision; its prompt tokens count towards the consumer's quota. Use a model whose `Model` object has the feature `TextEmbedding`: every model is routed on both paths, and a chat model asked for embeddings answers with its backend's error
 - `GET /v1/models`, the models on offer, without a credential
+- `GET /v1/aisa/limits`, what is left of the consumer's own quota and budget, with its key ([Reading your limits](#reading-your-limits)); it uses no tokens
 
 Provider-native APIs, such as Anthropic's `/v1/messages`, are not offered: use an OpenAI-compatible client, or the OpenAI-compatible endpoint of the provider's SDK. The legacy `/v1/completions` is not offered either ([#34](https://github.com/hlan-net/aisa/issues/34)).
 
@@ -192,6 +193,28 @@ Every inference response from the proxy includes headers for tracing and client-
 - `X-Aisa-Budget-Remaining`: Remaining tokens in the consumer's monthly budget (when the consumer has a budget).
 - `X-Aisa-Quota-Remaining`: Remaining tokens in the consumer's sliding quota window (when quotas are enabled and Redis answered).
 - `X-Aisa-Quota-Reset`: Whole seconds until the oldest usage in the current sliding window expires (`0` when the window is empty; omitted when quotas are disabled or Redis failed open).
+
+### Reading your limits
+
+The headers above come with an answer, so they cost a request. To learn what is left before spending tokens, such as a batch job that plans its run, or a UI that shows its user what remains, call `GET /v1/aisa/limits` with the same key, below the same base URL (`$AISA_BASE_URL/aisa/limits`):
+
+```bash
+curl -s -H "Authorization: Bearer $AISA_API_KEY" "$AISA_BASE_URL/aisa/limits"
+```
+
+```json
+{
+  "consumer": "batch-jobs",
+  "quota": {"tokens_per_hour": 200000, "remaining": 187500, "reset_seconds": 1320},
+  "budget": {"monthly_tokens": 5000000, "spent": 1200000, "remaining": 3800000, "period": "2026-11", "on_exhausted": "downgrade"}
+}
+```
+
+- The numbers are those an inference response would carry in its headers at that moment: `quota.remaining` and `quota.reset_seconds` are `X-Aisa-Quota-Remaining` and `X-Aisa-Quota-Reset`, `budget.remaining` is `X-Aisa-Budget-Remaining`. A used-up quota or budget is answered with `remaining: 0`, not with an error.
+- `quota.reset_seconds`, like `X-Aisa-Quota-Reset`, is when the window starts to free up: the oldest usage in it expires, which does not always free enough. With `remaining: 0`, a request may still be refused after it; the `Retry-After` of a 429 is what says when to retry.
+- `quota` is `null` when the holder runs aisa without quotas, or aisa could not read the usage at that moment. `budget` is `null` when the consumer has no budget. `period` is the calendar month the budget counts; `on_exhausted` says what happens when it is used up (`reject` or `downgrade`).
+- The request uses no tokens and counts against no quota. The holder sees how often it is called, so poll it when the answer can change what you do, not in a tight loop.
+- Errors are those of the table below: 401 `invalid_api_key`, 403 `no_quota`, 503 `consumers_unavailable`, `quota_unavailable` or `budget_unavailable`, and 503 `aisa_unreachable` when aisa is down.
 
 ### Helm Chart Values (`values.yaml`)
 
@@ -384,7 +407,7 @@ Every error is an OpenAI-style body, `{"error": {"message": …, "type": …, "c
 | **502** | `provider_error` | proxy | The provider failed, or refused the gateway's credentials; or every backend of the model failed in a row (a fast failure is retried on another backend, when there is one) | Retry later; the holder sees the cause in the gateway's log |
 | **5xx** | `gateway_error` | proxy | The gateway could not reach a provider | Retry later |
 | **503** | `server_error` / `consumers_unavailable`, `quota_unavailable` or `budget_unavailable` | aisa | aisa cannot verify keys, or the consumer's quota or budget, at the moment, and refuses rather than guesses | Retry with backoff |
-| **503** | `aisa_unreachable` | proxy | aisa is down and this model's backends do not serve without it | Retry with backoff, or use a local model that fails open |
+| **503** | `aisa_unreachable` | proxy | aisa is down and this model's backends do not serve without it; or, for `GET /v1/aisa/limits`, aisa is down | Retry with backoff, or use a local model that fails open |
 | **503** | `no_backend` | proxy | The model exists, and no healthy backend serves it; or aisa was unreachable and the name has no route | Retry later: the model may be on a machine that is asleep |
 
 **Coming from Ollama.** Ollama names a model `name:tag`, and an application that called it directly carries such names in its settings, such as `llama3.2:3b`. aisa offers a model under one name, the one in `GET /v1/models`, and the holder can list other names for it as aliases (`aisa/models/<model>`, [`CONSUL.md`](../concepts/CONSUL.md#model-descriptions-consul-kv)). A name that is neither is answered 404 `model_not_found`, so a misspelt name is told apart from a model that is down. The response's `model` field names the model aisa offers, not the alias.

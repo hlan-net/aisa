@@ -68,6 +68,35 @@ Spike S8 showed that these must hold for the decision to be safe and for downgra
 5. **When aisa is unreachable, route by `X-Aisa-Requested-Model`** (rule 2), and only to the model's backends with `fail_policy = "open"`. Never route by `X-Aisa-Model` then: no decision set it. There is no downgrade and no alias is resolved (an alias is a name without a route, [`CONSUL.md`](./CONSUL.md#model-descriptions-consul-kv)), and any credential is accepted, including an unknown one. The usage events of these requests have an empty `consumer`; aisa counts them under the consumer `unknown` and charges no quota or budget.
 6. **Copy `X-Aisa-Budget-Remaining`, `X-Aisa-Quota-Remaining`, and `X-Aisa-Quota-Reset` from the decision to the client's response**, and only from the decision: the client's own `X-Aisa-*` headers are removed by rule 1, so the headers a client sees are what aisa said. When aisa sent none (no budget, quotas disabled, or Redis fail-open), the response carries none. The proxy also sets **`X-Aisa-Request-Id`** on every client response to the request ID it generated and sent in `X-Request-Id`, so application traces can be correlated with aisa access logs and metrics. None of these headers ever reach a provider ([account isolation](#account-isolation)).
 
+### A consumer's own limits
+
+A consumer can read what is left of its quota and budget without asking for inference ([#151](https://github.com/hlan-net/aisa/issues/151)): a batch job that plans its work, or an application that shows its user what remains. The client calls the proxy, and aisa answers:
+
+```
+client:  GET /v1/aisa/limits        on the proxy, with Authorization: Bearer <consumer key>
+proxy:   GET /v1/limits             on aisa
+  in:  Authorization         the client's credential, unchanged, and nothing else of the client's
+       X-Request-Id          the gateway's id for the request
+  out: 200 application/json
+       {
+         "consumer": "batch-jobs",
+         "quota":  {"tokens_per_hour": 200000, "remaining": 187500, "reset_seconds": 1320},
+         "budget": {"monthly_tokens": 5000000, "spent": 1200000, "remaining": 3800000,
+                    "period": "2026-11", "on_exhausted": "downgrade"}
+       }
+       401 unknown or invalid credential
+       403 the consumer has no quota profile and aisa has no default (no_quota), as the decision
+       503 aisa cannot verify credentials, or cannot read the consumer's quota profile or budget
+       (errors carry the OpenAI-style JSON error body of the decision)
+```
+
+- The numbers are the ones the decision's headers carry at that moment: `quota.remaining` is `X-Aisa-Quota-Remaining`, `quota.reset_seconds` is `X-Aisa-Quota-Reset`, `budget.remaining` is `X-Aisa-Budget-Remaining`. `spent` is what the consumer has used of the budget in `period`, the calendar month in aisa's time zone. A used-up quota or budget is still answered with 200 and `remaining: 0`.
+- `quota.reset_seconds`, like `X-Aisa-Quota-Reset`, is when the window starts to free up: the oldest usage leaves it, not necessarily enough of it. With `remaining: 0` a request may still be refused after it; when to retry is what the `Retry-After` of a 429 says.
+- `quota` is `null` when quotas are off or Redis did not answer, the cases in which the decision sends no quota headers. `budget` is `null` when the consumer has no budget. Nothing of a group's or a provider account's budget is in the answer: those are the holder's.
+- The `aisa` segment keeps the client's path out of the way of anything an OpenAI-compatible API may define.
+- **The request costs nothing.** It is no decision: it uses no tokens, is counted against no quota and is not in `aisa_decisions_total`. The proxy reports no usage event for it. aisa counts it in `aisa_limits_requests_total{consumer,result}` so that misuse is visible.
+- **The proxy adds no decision of its own.** It passes the request on with the client's `Authorization` and nothing else of the client's, and returns aisa's status and body. When aisa is unreachable (no answer: the connection fails or the request times out) it answers 503 with the error type `aisa_unreachable`, as for a model without a fail-open backend. The APISIX proxy finds aisa at `AISA_LIMITS_URI`, `http://aisa:8080/v1/limits` by default, which the chart sets beside `AISA_DECIDE_URI`.
+
 ## 2. Usage events (after the request)
 
 The gateway reports each finished request through an access log sink to `POST /v1/usage`. aisa accepts one normalized schema, over HTTP (primary) or OTLP logs:
@@ -211,6 +240,7 @@ aisa exports its own normalized metrics, so the dashboards and alerts work with 
 | `aisa_budget_limit`, `aisa_budget_spent` | consumer, period |
 | `aisa_latency_seconds`, `aisa_ttft_seconds` (histograms) | model, backend |
 | `aisa_decisions_total` | consumer, result (`allow`/`deny_auth`/`invalid`/`no_quota`/`unavailable`/`deny_quota`/`deny_budget`/`deny_provider_budget`/`downgrade`); a rejected credential and a 503 before the credential is checked count under the consumer `unknown` |
+| `aisa_limits_requests_total` | consumer, result (`ok`/`deny_auth`/`no_quota`/`unavailable`): a consumer's requests for [its own limits](#a-consumers-own-limits), which use no tokens; a rejected credential counts under the consumer `unknown` |
 | `aisa_decide_duration_seconds` (histogram) | result, as in `aisa_decisions_total`: the time aisa took to answer `/v1/decide`, without the network to and from the gateway |
 | `aisa_decide_stage_duration_seconds` (histogram) | stage (`consumer`: finding the key's consumer, which waits for a reload from Vault only on an unknown key; `quota`: reading the token usage from Redis) |
 | `aisa_usage_events_total` | result (`accepted`/`duplicate`/`rejected`) |
@@ -229,7 +259,7 @@ A proxy is complete when it provides:
 2. a usage log sink with an explicit format that maps to the event schema, including streaming token counts, and carries no credentials
 3. a consul-template template for the gateway config, with an explicit upstream timeout, the [check](#checking-the-rendered-config) before the gateway loads it, and the [report](#reporting-a-render) of each render
 4. an example deployment and an integration test against a mock backend
-5. the client-facing paths of the OpenAI-compatible API: `POST /v1/chat/completions` and `POST /v1/embeddings` through the decision, each sent to the backend on the same path below the base path of its API (the meta `path`, `/v1` by default), and `GET /v1/models` from the rendered models. An embedding's usage event has prompt tokens and no completion tokens. Provider-native APIs (such as `/v1/messages`) and `/v1/completions` are not part of the contract
+5. the client-facing paths of the OpenAI-compatible API: `POST /v1/chat/completions` and `POST /v1/embeddings` through the decision, each sent to the backend on the same path below the base path of its API (the meta `path`, `/v1` by default), `GET /v1/models` from the rendered models, and `GET /v1/aisa/limits` from aisa ([a consumer's own limits](#a-consumers-own-limits)). An embedding's usage event has prompt tokens and no completion tokens. Provider-native APIs (such as `/v1/messages`) and `/v1/completions` are not part of the contract
 6. [account isolation](#account-isolation): an allowlist of the request headers a provider gets and of the response headers a client gets, and a provider's error bodies replaced by the gateway's, covered by the integration test
 
 ## Versioning

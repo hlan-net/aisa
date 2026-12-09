@@ -55,6 +55,8 @@ type Verdict struct {
 	Applies bool
 	// Limit, Used and Remaining are the month's tokens, when the consumer has a budget.
 	Limit, Used, Remaining int64
+	// Period is the month they are counted in, as "2006-01", when the consumer has a budget.
+	Period string
 	// Soft: Used is at or above the budget's soft ratio.
 	Soft bool
 	// OnExhausted and DowngradeTo are the budget's, for an Exhausted verdict.
@@ -181,7 +183,7 @@ func (mo *Monthly) Check(ctx context.Context, consumer, model string) Verdict {
 	used := mo.used(ctx, consumer, period)
 	v := Verdict{
 		Outcome: Allow, Applies: applies,
-		Limit: bud.MonthlyTokens, Used: used, Remaining: max(bud.MonthlyTokens-used, 0),
+		Limit: bud.MonthlyTokens, Used: used, Remaining: max(bud.MonthlyTokens-used, 0), Period: period,
 		OnExhausted: bud.OnExhausted, DowngradeTo: bud.DowngradeTo,
 	}
 	v.Soft = float64(used) >= float64(bud.MonthlyTokens)*bud.SoftRatio
