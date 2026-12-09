@@ -138,6 +138,9 @@ func TestLimits(t *testing.T) {
 			if got := testutil.CollectAndCount(m.Decisions); got != 0 {
 				t.Errorf("aisa_decisions_total has %d series; a limits request is no decision", got)
 			}
+			if got := histogramCounts(t, m, "aisa_decide_stage_duration_seconds", "stage"); len(got) != 0 {
+				t.Errorf("aisa_decide_stage_duration_seconds counts = %v; a limits request is no decision", got)
+			}
 		})
 	}
 }

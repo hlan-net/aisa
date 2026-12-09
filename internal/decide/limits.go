@@ -52,7 +52,8 @@ func (h *Handler) Limits() http.Handler {
 // limits answers the request and returns the consumer and result labels it is counted under.
 func (h *Handler) limits(w http.ResponseWriter, r *http.Request) (string, string) {
 	log := h.log.With("request_id", r.Header.Get(HeaderRequestID), "endpoint", "limits")
-	consumer, d := h.authenticate(r, log)
+	// Not timed: the decision's stage histogram covers /v1/decide only.
+	consumer, d := h.authenticate(r, log, false)
 	if d != nil {
 		writeError(w, d.status, d.typ, d.code, d.msg)
 		return metrics.ConsumerUnknown, d.result
