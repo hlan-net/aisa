@@ -395,8 +395,9 @@ expect "streaming: usage chunk" "3 3" \
 
 expect "unknown key: 401" "401" "$(chat wrong-key '{"model":"qwen3","messages":[{"role":"user","content":"x"}]}' | head -n1)"
 expect "denied consumer: 429" "429" "$(chat dev-key-blocked '{"model":"qwen3","messages":[{"role":"user","content":"x"}]}' | head -n1)"
-expect "limits through the gateway" "200 chat-ui" \
-    "$(curl -sS -o "$body_file" -w "$HTTP_CODE" -H 'Authorization: Bearer dev-key-chat-ui' "$GATEWAY/v1/aisa/limits") $(jq -r .consumer "$body_file")"
+expect "limits through the gateway, with the request id" "200 chat-ui 1" \
+    "$(curl -sS -D "$body_file.h" -o "$body_file" -w "$HTTP_CODE" -H 'Authorization: Bearer dev-key-chat-ui' "$GATEWAY/v1/aisa/limits") $(jq -r .consumer "$body_file") $(grep -ci '^x-aisa-request-id: .' "$body_file.h")"
+rm -f "$body_file.h"
 
 echo "== stub aisa received"
 sleep 2 # http-logger sends asynchronously

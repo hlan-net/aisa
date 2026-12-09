@@ -70,6 +70,7 @@ routes:
                 headers["Authorization"] = auth
               end
               local res, err = httpc:request_uri("http://stub-aisa:8080/v1/limits", {method = "GET", headers = headers})
+              core.response.set_header("X-Aisa-Request-Id", ngx.var.request_id)
               if not res then
                 core.response.set_header("Content-Type", "application/json")
                 return 503, {error = {message = "aisa is unreachable", type = "aisa_unreachable"}}
