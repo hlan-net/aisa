@@ -76,6 +76,7 @@ routes:
                 return 503, {error = {message = "aisa is unreachable", type = "aisa_unreachable"}}
               end
               core.response.set_header("Content-Type", res.headers["Content-Type"] or "application/json")
+              core.response.set_header("Cache-Control", "no-store")
               return res.status, res.body
             end
 #END
