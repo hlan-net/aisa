@@ -224,7 +224,9 @@ expect_in_route "the limits route takes the consumer's path" 'limits' '^    uri:
 expect_in_route "the limits route asks aisa's limits endpoint" 'limits' 'request_uri("http://aisa:8080/v1/limits",'
 expect_in_route "the limits route sends aisa the client's key" 'limits' 'headers\["Authorization"\] = auth'
 expect_in_route "the limits route answers 503 aisa_unreachable without aisa" 'limits' 'type = "aisa_unreachable"'
-if route 'limits' | grep -q 'http-logger'; then
+expect_in_route "the limits route's answers are not cached" 'limits' 'set_header("Cache-Control", "no-store")'
+# Read whole, not piped into grep -q: with pipefail, a match would fail the pipe and pass this.
+if grep -q 'http-logger' <<<"$(route 'limits')"; then
     fail "the limits route reports a usage event"
 fi
 echo "ok: the limits route reports no usage event"

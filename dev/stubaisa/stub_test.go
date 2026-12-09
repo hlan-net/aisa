@@ -179,6 +179,9 @@ func TestLimits(t *testing.T) {
 		if resp.StatusCode != tc.wantStatus || strings.TrimSpace(string(body)) != tc.wantBody {
 			t.Errorf("%s: %d %s, want %d %s", tc.key, resp.StatusCode, body, tc.wantStatus, tc.wantBody)
 		}
+		if cc := resp.Header.Get("Cache-Control"); tc.wantStatus == http.StatusOK && cc != "no-store" {
+			t.Errorf("%s: Cache-Control %q, want no-store", tc.key, cc)
+		}
 	}
 	if recs := records(t, srv, "limits"); len(recs) != 3 || recs[0].Consumer != "chat-ui" || recs[2].Status != 401 {
 		t.Errorf("records = %+v", recs)

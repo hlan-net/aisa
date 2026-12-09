@@ -131,7 +131,10 @@ limits() {
     got=$(curl -sS -D "$OUT/headers" -o "$OUT/body" -w "$STATUS" -H "Authorization: Bearer $key" "$PROXY/v1/aisa/limits")
     expect "$what: status" "$status" "$got"
     expect "$what: error type" "$type" "$(jq -r '.error.type // "none"' "$OUT/body")"
-    tr -d '\r' <"$OUT/headers" | grep -qi '^x-aisa-request-id: .' || fail "$what: no X-Aisa-Request-Id on the response"
+    local headers
+    headers=$(tr -d '\r' <"$OUT/headers")
+    grep -qi '^x-aisa-request-id: .' <<<"$headers" || fail "$what: no X-Aisa-Request-Id on the response"
+    grep -qi '^cache-control: no-store$' <<<"$headers" || fail "$what: no Cache-Control: no-store on the response"
     sleep 2
     expect "$what: no usage event" "0" "$(events | grep -c . || true)"
 }

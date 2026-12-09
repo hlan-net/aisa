@@ -168,6 +168,8 @@ func (s *server) limits(w http.ResponseWriter, r *http.Request) {
 	if slices.Contains(s.cfg.Deny, consumer) {
 		quota, budget = 0, 0
 	}
+	// As aisa answers: the limits change with each request.
+	w.Header().Set("Cache-Control", "no-store")
 	devutil.WriteJSON(w, http.StatusOK, map[string]any{
 		"consumer": consumer,
 		"quota":    map[string]int64{"tokens_per_hour": 200000, "remaining": quota, "reset_seconds": 3600},

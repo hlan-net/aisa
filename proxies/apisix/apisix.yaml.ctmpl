@@ -299,13 +299,14 @@ routes:
               local res, err = httpc:request_uri({{ or (env "AISA_LIMITS_URI") "http://aisa:8080/v1/limits" | toJSON }},
                 {method = "GET", headers = headers})
               core.response.set_header("X-Aisa-Request-Id", ngx.var.request_id)
+              -- Every answer, the proxy's own 503 too: the limits change with each request.
+              core.response.set_header("Cache-Control", "no-store")
               if not res then
                 core.log.warn("aisa is unreachable for limits: ", err)
                 core.response.set_header("Content-Type", "application/json")
                 return 503, {error = {message = "aisa is unreachable", type = "aisa_unreachable"}}
               end
               core.response.set_header("Content-Type", res.headers["Content-Type"] or "application/json")
-              core.response.set_header("Cache-Control", "no-store")
               return res.status, res.body
             end
 
