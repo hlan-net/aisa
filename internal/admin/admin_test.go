@@ -1235,3 +1235,39 @@ func TestDefaultModel(t *testing.T) {
 		t.Errorf("listed quota models = %v", models)
 	}
 }
+
+func TestConsumerListShowsGroup(t *testing.T) {
+	h, mc, mv := setupTestHandler()
+	mc.pairs["aisa/consumers/chat-ui"] = []byte(`{"quota_profile":"interactive","group":" retail-prod "}`)
+	mc.pairs["aisa/consumers/batch-jobs"] = []byte(`{"quota_profile":"batch"}`)
+	mc.pairs["aisa/consumers/typo"] = []byte(`{"group":"retail prod"}`)
+	for _, name := range []string{"chat-ui", "batch-jobs", "typo"} {
+		mv.secrets["secret/aisa/consumers/"+name] = map[string]any{"key_sha256": apikey.Hash("key-" + name)}
+	}
+
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/admin/api/consumers", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+	}
+	var list []ConsumerItem
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]ConsumerItem{}
+	for _, it := range list {
+		got[it.Name] = it
+	}
+	if it := got["chat-ui"]; it.Group != "retail-prod" || it.Status != "ready" {
+		t.Errorf("chat-ui = %+v, want group retail-prod and ready", it)
+	}
+	if it := got["batch-jobs"]; it.Group != "" || it.Status != "ready" {
+		t.Errorf("batch-jobs = %+v, want no group and ready", it)
+	}
+	if it := got["typo"]; it.Status != "invalid" {
+		t.Errorf("typo = %+v, want invalid for its group name", it)
+	}
+	if strings.Contains(w.Body.String(), `"group":""`) {
+		t.Errorf("an empty group is written out: %s", w.Body.String())
+	}
+}

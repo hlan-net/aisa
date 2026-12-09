@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -31,6 +32,14 @@ func TestParseDeclaration(t *testing.T) {
 		"namespace alone":    {`{"namespace": "news"}`, Declaration{}, true},
 		"secret alone":       {`{"secret": "aisa"}`, Declaration{}, true},
 		"empty namespace":    {`{"namespace": " ", "secret": "aisa"}`, Declaration{}, true},
+		"group":              {`{"quota_profile": "batch", "group": " retail-prod "}`, Declaration{QuotaProfile: "batch", Group: "retail-prod"}, false},
+		"empty group":        {`{"group": ""}`, Declaration{}, false},
+		"blank group":        {`{"group": "  "}`, Declaration{}, false},
+		"group with a slash": {`{"group": "retail/prod"}`, Declaration{}, true},
+		"group with a space": {`{"group": "retail prod"}`, Declaration{}, true},
+		"group dot-dot":      {`{"group": ".."}`, Declaration{}, true},
+		"group unknown":      {`{"group": "unknown"}`, Declaration{}, true},
+		"group a number":     {`{"group": 5}`, Declaration{}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, err := parseDeclaration([]byte(tc.value))
@@ -47,6 +56,48 @@ func TestParseDeclaration(t *testing.T) {
 				t.Fatalf("got %+v, want %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestValidName(t *testing.T) {
+	for _, name := range []string{"chat-ui", "retail-prod", "a", "team.news_1", strings.Repeat("a", 253)} {
+		if !ValidName(name) {
+			t.Errorf("ValidName(%q) = false, want true", name)
+		}
+	}
+	for _, name := range []string{"", ".", "..", "-x", "_x", "a/b", "a b", "unknown", "ä", strings.Repeat("a", 254)} {
+		if ValidName(name) {
+			t.Errorf("ValidName(%q) = true, want false", name)
+		}
+	}
+}
+
+func TestDeclarationsGroup(t *testing.T) {
+	d := NewDeclarations(nil, quiet(), DeclarationOptions{})
+	var stats []DeclarationStats
+	d.opts.OnLoad = func(s DeclarationStats) { stats = append(stats, s) }
+	d.apply([]consul.Pair{
+		{Key: "chat-ui", Value: []byte(`{"group": "retail-prod"}`)},
+		{Key: "batch-jobs", Value: []byte(`{}`)},
+		{Key: "typo", Value: []byte(`{"group": "retail prod"}`)},
+	})
+	if got, err := d.Get("chat-ui"); err != nil || got.Group != "retail-prod" {
+		t.Fatalf("chat-ui: %+v, %v; want group retail-prod", got, err)
+	}
+	if got, err := d.Get("batch-jobs"); err != nil || got.Group != "" {
+		t.Fatalf("batch-jobs: %+v, %v; want no group", got, err)
+	}
+	if _, err := d.Get("typo"); err == nil || errors.Is(err, ErrUndeclared) || !strings.Contains(err.Error(), "invalid group name") {
+		t.Fatalf("typo: %v, want an invalid group name", err)
+	}
+	if len(stats) != 1 || stats[0].Valid != 2 || stats[0].Invalid != 1 {
+		t.Fatalf("stats = %+v, want 2 valid and 1 invalid", stats)
+	}
+
+	// A consumer that changes group is in the new one from the next read.
+	d.apply([]consul.Pair{{Key: "chat-ui", Value: []byte(`{"group": "retail-test"}`)}})
+	if got, err := d.Get("chat-ui"); err != nil || got.Group != "retail-test" {
+		t.Fatalf("after the change: %+v, %v; want group retail-test", got, err)
 	}
 }
 

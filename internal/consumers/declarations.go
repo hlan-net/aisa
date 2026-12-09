@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -29,7 +30,22 @@ type Declaration struct {
 	// DefaultModel is an optional model written into the consumer's Secret as OPENAI_MODEL,
 	// LLM_MODEL, and AISA_MODEL; when empty, the consumer's quota profile may supply one.
 	DefaultModel string
+	// Group names the group the consumer belongs to (a business area, an environment), whose
+	// budget bounds its consumers together; empty: the consumer is in no group. A group needs
+	// no declaration of its own: it exists when a consumer names it.
+	Group string
 }
+
+// ValidName reports whether name may name a consumer or a group: a valid key in Consul KV and
+// a valid label value, and not the label of requests without a known consumer.
+func ValidName(name string) bool {
+	return len(name) >= 1 && len(name) <= 253 &&
+		name != "." && name != ".." &&
+		validNameRE.MatchString(name) &&
+		name != metrics.ConsumerUnknown
+}
+
+var validNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 // Declared answers which consumers are declared; Declarations implements it.
 type Declared interface {
@@ -195,15 +211,17 @@ func (d *Declarations) apply(pairs []consul.Pair) {
 }
 
 // parseDeclaration reads a declaration's JSON value, such as
-// {"quota_profile": "batch", "namespace": "news", "secret": "aisa"}. Every field is optional,
-// except that namespace and secret come together; fields it does not know are ignored, so a
-// later version can add some. An empty object declares a consumer without a quota.
+// {"quota_profile": "batch", "namespace": "news", "secret": "aisa", "group": "retail-prod"}.
+// Every field is optional, except that namespace and secret come together; fields it does
+// not know are ignored, so a later version can add some. An empty object declares a
+// consumer without a quota.
 func parseDeclaration(value []byte) (Declaration, error) {
 	var raw struct {
 		QuotaProfile *string `json:"quota_profile"`
 		Namespace    *string `json:"namespace"`
 		Secret       *string `json:"secret"`
 		DefaultModel *string `json:"default_model"`
+		Group        *string `json:"group"`
 	}
 	// json.Unmarshal takes null as well, and leaves raw empty: a declaration without a quota.
 	if trimmed := bytes.TrimSpace(value); len(trimmed) == 0 || trimmed[0] != '{' {
@@ -223,9 +241,13 @@ func parseDeclaration(value []byte) (Declaration, error) {
 		Namespace:    str(raw.Namespace),
 		Secret:       str(raw.Secret),
 		DefaultModel: str(raw.DefaultModel),
+		Group:        str(raw.Group),
 	}
 	if (decl.Namespace == "") != (decl.Secret == "") {
 		return Declaration{}, errors.New("namespace and secret come together")
+	}
+	if decl.Group != "" && !ValidName(decl.Group) {
+		return Declaration{}, fmt.Errorf("invalid group name %q", decl.Group)
 	}
 	return decl, nil
 }
