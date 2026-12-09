@@ -45,6 +45,7 @@ metadata:
     app.kubernetes.io/managed-by: aisa
     aisa.hlan.net/install: aisa  # the namespace of the aisa that keeps it
     aisa.hlan.net/model: qwen3-8b-6f1d2c9a
+    aisa.hlan.net/metered: "false"
   annotations:
     aisa.hlan.net/model-name: "qwen3:8b"
 spec:                           # written by aisa only
@@ -53,6 +54,7 @@ spec:                           # written by aisa only
   contextLength: 32768
   capabilities: [tools]         # tools, vision, json_mode
   endpoint: http://<proxy-service>.<namespace>.svc.cluster.local/v1   # of this install
+  metered: false                # charged to budgets: a price above zero in aisa/pricing/<model>
 status:
   available: true               # at least one healthy backend
   conditions: [...]
@@ -69,7 +71,8 @@ status:
 - **Which models.** Those of the backends that the proxy's template renders: registered as `aisa-backend` with `models`, the provider `openai-compatible` and a valid `timeout` if any. `available` is true when at least one of them passes all its checks. aisa reads the health of the service, so its Consul token needs read on the nodes too ([`CONSUL.md`](./CONSUL.md#acls)).
 - **Ownership.** aisa changes and deletes only the objects with its labels and the install of the namespace it runs in. The namespace is the install's identity, so there is one aisa per namespace; the chart refuses to install a second one beside it. An object of the same name that is another's, such as another install's, is left alone; the model gets no object and is counted in `aisa_model_conflicts`.
 - **The CRD** is a template of aisa's chart, not in `crds/`, which Helm installs only on the first install: an upgrade of the chart applies a new version too. It is kept when the chart is uninstalled (`helm.sh/resource-policy: keep`), and so are the objects. A CRD is cluster-wide and has one owner, so a second install of aisa in the same cluster sets `crds.install=false`.
-- **Nothing about the provider.** No backend address, provider, account or key is in the object (US-2). Whether a model is local or paid is to be shown ([open question 3](#open-questions), decided).
+- **Metered.** `spec.metered` says whether the model's use is charged to budgets ([`quotas-and-budgets.md`](../features/quotas-and-budgets.md)): `true` exactly when the model has a price above zero in `aisa/pricing/<model>` (`input_per_1k > 0` or `output_per_1k > 0`), `false` otherwise, also when it has no price entry or the prices have not been read yet. It does not mean that tokens are counted: aisa counts the tokens of every model, for the quota and the metrics. The field is always present, and the label `aisa.hlan.net/metered` carries the same value as `"true"` or `"false"`, so a selector can ask for either: `kubectl get models.aisa.hlan.net -l aisa.hlan.net/metered=false` lists the models that do not use up a budget. It follows the price, which the holder sets, not where the model runs: a local model can have a price and a remote one can be free. A model's aliases share its price. A changed price reaches the object with the next pass (`AISA_KUBE_RESYNC`, 30 s).
+- **Nothing about the provider.** No backend address, provider, account, key or price is in the object, nor whether the model runs locally (US-2); only whether it is metered, above ([open question 3](#open-questions)).
 - **Description in Consul.** `features`, `contextLength` and `capabilities` are not in the catalog today. They go in Consul KV, `aisa/models/<model>`, written by the holder, such as `{"features": ["TextGeneration"], "contextLength": 32768, "capabilities": ["tools"]}`; every field is optional. A model without a description gets `features: [TextGeneration]` and no other fields, and so does one whose description cannot be read (not a JSON object, a value outside the vocabularies above, or an alias that collides with a model's name or another model's alias), which is logged and counted in `aisa_model_descriptions_invalid`. A model's `aliases` ([`CONSUL.md`](./CONSUL.md#model-descriptions-consul-kv)) give it no object of their own: an alias is one model to the objects as to everything else.
 - **A model without healthy backends** keeps its object with `available: false`, so an application can tell "not on offer" from "down".
 - **An empty catalog is waited out.** The catalog can come back empty although the backends are fine, for example when the token may no longer read the service. aisa then changes no object until it has offered no model for `AISA_MODELS_EMPTY_GRACE` (5 minutes; the chart sets it from the proxy's `consulTemplate.emptyCatalogGrace`, as long as the proxy's guard keeps its model routes, [`PROXY_CONTRACT.md`](./PROXY_CONTRACT.md)), and deletes them after that.
@@ -155,6 +158,6 @@ This is option 1 of [#32](https://github.com/hlan-net/aisa/issues/32) with aisa 
 
 1. **API group.** Decided: `aisa.hlan.net`, a domain the maintainer controls (2026-10-07).
 2. **Scope of Secret writes.** Decided: a ClusterRole (2026-10-13). A Role per namespace from a list in the chart's values would be narrower, but needs a chart change for each new namespace; aisa's code changes only the Secrets that carry its labels.
-3. **Local or paid in `Model`.** Decided: it is shown (2026-11-23). An application may want to prefer a free model. It reveals nothing about the account, though it is a fact about the holder's costs. Not built yet (`ROADMAP.md`, Direction).
+3. **Local or paid in `Model`.** Decided: it is shown (2026-11-23), as `spec.metered` and the label `aisa.hlan.net/metered` ([#150](https://github.com/hlan-net/aisa/issues/150)). An application may want to prefer a model that does not use up its budget. What is shown is whether the model has a price, not whether it is local, and it reveals nothing about the account, though it is a fact about the holder's costs.
 4. **Rotation and running pods.** Decided: rotation on a schedule, with a grace period (2026-10-13). An application restarts within the grace period, or reads the Secret as a file.
 5. **Where the key hash lives.** Decided: in Vault, as today (2026-11-23). Everything that is a secret belongs in Vault, and the rule keeps credentials there even where a SHA-256 of a random key is not one. What expires, such as a replaced key, should be marked as expired, in Consul or in Vault; where is not decided.

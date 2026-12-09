@@ -6,6 +6,10 @@ The format is based on Keep a Changelog and follows semantic versioning.
 
 ## [Unreleased]
 
+### Added
+
+- **A `Model` object says whether the model is metered** (`internal/kube`, the `Model` CRD, [#150](https://github.com/hlan-net/aisa/issues/150)): `spec.metered` is `true` when the model's use is charged to budgets, that is when it has a price above zero in `aisa/pricing/<model>`, and `false` otherwise, also without a price entry. The label `aisa.hlan.net/metered` carries the same value, so an application can prefer a model that does not use up its budget: `kubectl get models.aisa.hlan.net -l aisa.hlan.net/metered=false`. Tokens are still counted for every model. Neither the price, the provider nor where the model runs is in the object. The CRD stays `v1alpha1` with an added field and a `Metered` column; upgrading aisa's chart applies it, and existing objects get the field on aisa's next pass.
+
 ### Fixed
 
 - **The APISIX proxy no longer reloads its config every few seconds** (`proxies/apisix/guard.sh`, [#163](https://github.com/hlan-net/aisa/issues/163)): `guard.sh` moved consul-template's staged file away when it promoted a render, so consul-template had nothing to compare the next render with and took every render for a change. Each poll of a provider key in Vault's KV v2, every 10 s, ran the guard, reported a render to aisa and reloaded APISIX; on a Raspberry Pi 4 the `consul-template` container used about half a core. The guard now checks and promotes a snapshot and leaves the staged file in place, so it runs only when a route, a key or a backend changes; a render that is the file APISIX already runs is not promoted again. A key rotated in Vault reaches APISIX as fast as before. Upgrading the proxy's chart is enough.

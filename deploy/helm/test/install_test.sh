@@ -137,6 +137,8 @@ consul kv put aisa/consumers/batch-jobs "{\"quota_profile\": \"interactive\", \"
 # from Ollama may ask for (#89).
 consul kv put aisa/models/qwen3 '{"contextLength": 32768, "capabilities": ["tools"], "aliases": ["qwen3:8b"]}' >/dev/null
 vault kv put secret/aisa/providers/cloud api_key=test-provider-key >/dev/null
+# cloud-large has a price, so its Model object says it is metered (#150); qwen3 has none.
+consul kv put aisa/pricing/cloud-large '{"input_per_1k": 0.003, "output_per_1k": 0.015, "currency": "EUR"}' >/dev/null
 vault secrets enable consul >/dev/null
 vault write consul/config/access address=consul:8500 token=test-root >/dev/null
 vault write consul/roles/aisa consul_policies=aisa ttl=1h >/dev/null
@@ -319,6 +321,16 @@ expect "a model found by its capability" qwen3 \
     "$(kubectl get models.aisa.hlan.net -l capability.aisa.hlan.net/tools -o jsonpath='{.items[*].spec.model}')"
 qwen=$(kubectl get models.aisa.hlan.net -l capability.aisa.hlan.net/tools -o json | jq -c '.items[0] | [.spec.contextLength, .spec.endpoint, .status.available]')
 expect "qwen3's description, endpoint and health" "[32768,\"http://$RELEASE-apisix.$NS.svc.cluster.local/v1\",true]" "$qwen"
+# Whether a model is charged to budgets (#150): the priced one is metered, the free one is not,
+# and a selector finds either. The prices are read at start, the objects follow on the next pass.
+for _ in $(seq 1 60); do
+    metered=$(kubectl get models.aisa.hlan.net -o json | jq -c '[.items[] | [.spec.model, .spec.metered, .metadata.labels["aisa.hlan.net/metered"]]] | sort')
+    [[ "$metered" == '[["cloud-large",true,"true"],["qwen3",false,"false"]]' ]] && break
+    sleep 1
+done
+expect "the priced model is metered, the free one is not" '[["cloud-large",true,"true"],["qwen3",false,"false"]]' "$metered"
+expect "a selector lists the models that are not metered" qwen3 \
+    "$(kubectl get models.aisa.hlan.net -l aisa.hlan.net/metered=false -o jsonpath='{.items[*].spec.model}')"
 expect "any service account reads the models" yes \
     "$(kubectl auth can-i list models.aisa.hlan.net --as=system:serviceaccount:default:default)"
 expect "no other service account writes them" no \
