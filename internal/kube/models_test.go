@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"reflect"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -36,10 +37,16 @@ func (f *fakeKV) List(context.Context, uint64) ([]consul.Pair, uint64, error) {
 	return f.pairs, 1, f.err
 }
 
+// fakeMetered says which models are metered; a nil map is prices that have not been read.
+type fakeMetered map[string]bool
+
+func (f fakeMetered) Paid(model string) bool { return f[model] }
+
 type modelsTest struct {
 	t       *testing.T
 	catalog *fakeCatalog
 	descs   *fakeKV
+	metered fakeMetered
 	dyn     *dynamicfake.FakeDynamicClient
 	stats   ModelStats
 	models  *Models
@@ -52,12 +59,13 @@ func newModelsTest(t *testing.T, instances ...consul.Instance) *modelsTest {
 		t:       t,
 		catalog: &fakeCatalog{instances: instances},
 		descs:   &fakeKV{},
+		metered: fakeMetered{},
 		dyn: dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
 			map[schema.GroupVersionResource]string{ModelGVR: "ModelList"}),
 	}
 	mt.models = NewModels(mt.catalog, mt.dyn, slog.New(slog.DiscardHandler), ModelsOptions{
 		Service: "aisa-backend", Descriptions: mt.descs, Endpoint: endpoint, Install: "aisa",
-		OnPass: func(s ModelStats) { mt.stats = s },
+		Metered: &mt.metered, OnPass: func(s ModelStats) { mt.stats = s },
 	})
 	return mt
 }
@@ -371,5 +379,86 @@ func TestUsableKeyPath(t *testing.T) {
 		if got := usable(meta); got != c.want {
 			t.Errorf("usable(%v) = %v, want %v", c.meta, got, c.want)
 		}
+	}
+}
+
+// meteredOf returns a model's spec.metered, whether it is there, and its metered label.
+func (mt *modelsTest) meteredOf(model string) (bool, bool, string) {
+	mt.t.Helper()
+	u := mt.object(model)
+	if u == nil {
+		mt.t.Fatalf("no object for %s", model)
+	}
+	v, found, _ := unstructured.NestedBool(u.Object, "spec", "metered")
+	return v, found, u.GetLabels()[LabelMetered]
+}
+
+func TestModelsSayWhetherTheyAreMetered(t *testing.T) {
+	mt := newModelsTest(t, backend("b", "paid, free, unpriced", true))
+	// paid has a price above zero; free a price of 0 and unpriced no entry: both false.
+	mt.metered = fakeMetered{"paid": true}
+	if err := mt.pass(); err != nil {
+		t.Fatal(err)
+	}
+	for model, want := range map[string]bool{"paid": true, "free": false, "unpriced": false} {
+		got, found, label := mt.meteredOf(model)
+		if !found || got != want || label != strconv.FormatBool(want) {
+			t.Errorf("%s: spec.metered = %v (present %v), label %q; want %v", model, got, found, label, want)
+		}
+	}
+
+	// A changed price is followed by the next pass.
+	mt.metered = fakeMetered{"free": true}
+	if err := mt.pass(); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, label := mt.meteredOf("paid"); got || label != "false" {
+		t.Errorf("paid after its price went: %v, label %q", got, label)
+	}
+	if got, _, label := mt.meteredOf("free"); !got || label != "true" {
+		t.Errorf("free after it got a price: %v, label %q", got, label)
+	}
+
+	// Prices not read: every model is false.
+	mt.metered = nil
+	if err := mt.pass(); err != nil {
+		t.Fatal(err)
+	}
+	if got, found, label := mt.meteredOf("free"); !found || got || label != "false" {
+		t.Errorf("unread prices: %v (present %v), label %q", got, found, label)
+	}
+}
+
+func TestModelsWithoutPricesAreNotMetered(t *testing.T) {
+	mt := newModelsTest(t, backend("b", "qwen3", true))
+	mt.models.opts.Metered = nil
+	if err := mt.pass(); err != nil {
+		t.Fatal(err)
+	}
+	if got, found, label := mt.meteredOf("qwen3"); !found || got || label != "false" {
+		t.Errorf("no prices: %v (present %v), label %q", got, found, label)
+	}
+}
+
+func TestAnObjectWithoutMeteredIsCorrected(t *testing.T) {
+	mt := newModelsTest(t, backend("b", "paid", true))
+	mt.metered = fakeMetered{"paid": true}
+	if err := mt.pass(); err != nil {
+		t.Fatal(err)
+	}
+	// As written before #150: no spec.metered and no label.
+	u := mt.object("paid")
+	unstructured.RemoveNestedField(u.Object, "spec", "metered")
+	l := u.GetLabels()
+	delete(l, LabelMetered)
+	u.SetLabels(l)
+	if _, err := mt.dyn.Resource(ModelGVR).Update(context.Background(), u, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mt.pass(); err != nil {
+		t.Fatal(err)
+	}
+	if got, found, label := mt.meteredOf("paid"); !found || !got || label != "true" {
+		t.Errorf("after the pass: %v (present %v), label %q", got, found, label)
 	}
 }

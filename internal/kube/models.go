@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -37,6 +38,17 @@ const (
 	labelFeature    = "feature.aisa.hlan.net/"
 	labelCapability = "capability.aisa.hlan.net/"
 )
+
+// LabelMetered says whether a model's use is charged to the consumer's monthly budget, "true" or "false", as
+// spec.metered does (#150), so that a selector can ask for either.
+const LabelMetered = "aisa.hlan.net/metered"
+
+// MeteredLookup says whether a model's use is charged to the consumer's monthly budget: whether it has a price above
+// zero in aisa/pricing/<model>. pricing.Prices implements it, and answers false for a model
+// without a price entry and while the prices have not been read.
+type MeteredLookup interface {
+	Paid(model string) bool
+}
 
 // timeoutMeta is what the proxy's template takes as a backend's timeout; a backend with another
 // value is left out of the gateway's config, and so out of the models on offer.
@@ -68,6 +80,8 @@ type ModelsOptions struct {
 	Endpoint string
 	// Install names this aisa install on the objects it writes.
 	Install string
+	// Metered says which models are charged to the consumers' monthly budgets, spec.metered; nil marks none.
+	Metered MeteredLookup
 	// EmptyGrace is how long the catalog may offer no model before the objects are deleted:
 	// it can come back empty although the backends are fine, and the proxy keeps its model
 	// routes for as long (PROXY_CONTRACT.md, contract 3).
@@ -113,6 +127,7 @@ func NewModels(catalog HealthReader, dyn dynamic.Interface, log *slog.Logger, op
 type offered struct {
 	name      string
 	available bool
+	metered   bool
 	desc      models.Description
 }
 
@@ -131,6 +146,9 @@ func (m *Models) Reconcile(ctx context.Context) error {
 	stats := ModelStats{}
 	ix := m.descriptions(pairs, instances, &stats)
 	offer := offeredModels(instances, ix)
+	for _, o := range offer {
+		o.metered = m.opts.Metered != nil && m.opts.Metered.Paid(o.name)
+	}
 	if m.holdEmpty(len(offer)) {
 		return nil
 	}
@@ -280,6 +298,7 @@ func (m *Models) desired(obj string, o *offered) (map[string]any, map[string]str
 		"model":    o.name,
 		"features": toAny(o.desc.Features),
 		"endpoint": m.opts.Endpoint,
+		"metered":  o.metered,
 	}
 	if o.desc.ContextLength > 0 {
 		spec["contextLength"] = o.desc.ContextLength
@@ -291,6 +310,7 @@ func (m *Models) desired(obj string, o *offered) (map[string]any, map[string]str
 		LabelManagedBy: ManagedBy,
 		LabelInstall:   m.opts.Install,
 		LabelModel:     obj,
+		LabelMetered:   strconv.FormatBool(o.metered),
 	}
 	for _, f := range o.desc.Features {
 		l[labelFeature+f] = "true"
