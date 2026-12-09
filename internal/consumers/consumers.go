@@ -26,6 +26,10 @@ type Consumer struct {
 	// Namespace and Secret say where the consumer's application runs and the Secret aisa is to
 	// write its key into; empty when the declaration names none.
 	Namespace, Secret string
+	// KeySupersededAt is when the key that was looked up was replaced by a newer one: its mark
+	// in superseded_sha256 (docs/concepts/VAULT.md). Zero for the consumer's current key, and
+	// for a key whose mark cannot be read.
+	KeySupersededAt time.Time
 }
 
 // Result of a lookup.
@@ -96,7 +100,9 @@ type Options struct {
 type entry struct {
 	consumer Consumer
 	hashes   []string
-	readAt   time.Time
+	// superseded maps a hash to when it was superseded, for the hashes that are.
+	superseded map[string]time.Time
+	readAt     time.Time
 }
 
 // loadCall is a load in progress, which others can wait for.
@@ -200,7 +206,9 @@ func (s *Store) find(hash string) (Consumer, Result) {
 	// A consumer that could not be read in the last load has its keys from an earlier one, and
 	// only until they are MaxStale old, also between loads.
 	if e, ok := s.byHash[hash]; ok && s.opts.Now().Sub(e.readAt) <= s.opts.MaxStale {
-		return s.declared(e.consumer)
+		c := e.consumer
+		c.KeySupersededAt = e.superseded[hash]
+		return s.declared(c)
 	}
 	return Consumer{}, Unknown
 }
@@ -490,10 +498,29 @@ func (s *Store) readConsumer(ctx context.Context, name string, now time.Time) (e
 		})
 	}
 	return entry{
-		consumer: Consumer{Name: name},
-		hashes:   hashes,
-		readAt:   now,
+		consumer:   Consumer{Name: name},
+		hashes:     hashes,
+		superseded: supersededMarks(data["superseded_sha256"]),
+		readAt:     now,
 	}, nil
+}
+
+// supersededMarks reads superseded_sha256, an object of hash → the RFC 3339 time the key was
+// superseded. A mark that cannot be read is no mark: the key is used without a warning, not
+// denied.
+func supersededMarks(v any) map[string]time.Time {
+	m, _ := v.(map[string]any)
+	if len(m) == 0 {
+		return nil
+	}
+	marks := make(map[string]time.Time, len(m))
+	for hash, at := range m {
+		s, _ := at.(string)
+		if t, err := time.Parse(time.RFC3339, strings.TrimSpace(s)); err == nil {
+			marks[strings.ToLower(strings.TrimSpace(hash))] = t
+		}
+	}
+	return marks
 }
 
 func stringField(data map[string]any, key string) string {

@@ -7,6 +7,8 @@
 //	STUB_KEYS      key=consumer pairs, comma-separated          dev-key-chat=chat-ui,dev-key-batch=batch-jobs
 //	STUB_REWRITES  consumer:from=to rules, comma-separated     batch-jobs:cloud-large=qwen3
 //	STUB_DENY      consumers that get 429, comma-separated     blocked
+//	STUB_DEPRECATED key=time pairs: X-Aisa-Key-Deprecated for  dev-key-old=2026-12-01T08:00:00Z
+//	               the allowed requests made with the key
 //	STUB_CAPACITY  requests kept for /debug/requests           1000 (the default)
 package main
 
@@ -49,7 +51,7 @@ func run() error {
 }
 
 func configFromEnv() (Config, error) {
-	cfg := Config{Keys: map[string]string{}, Rewrites: map[string]map[string]string{}}
+	cfg := Config{Keys: map[string]string{}, Rewrites: map[string]map[string]string{}, Deprecated: map[string]string{}}
 
 	for _, pair := range splitList(os.Getenv("STUB_KEYS")) {
 		key, consumer, ok := strings.Cut(pair, "=")
@@ -70,6 +72,13 @@ func configFromEnv() (Config, error) {
 		cfg.Rewrites[consumer][from] = to
 	}
 	cfg.Deny = splitList(os.Getenv("STUB_DENY"))
+	for _, pair := range splitList(os.Getenv("STUB_DEPRECATED")) {
+		key, until, ok := strings.Cut(pair, "=")
+		if !ok || key == "" || until == "" {
+			return cfg, fmt.Errorf("STUB_DEPRECATED: want key=time, got %q", pair)
+		}
+		cfg.Deprecated[key] = until
+	}
 	if v := os.Getenv("STUB_CAPACITY"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n <= 0 {

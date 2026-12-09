@@ -148,6 +148,37 @@ func TestRotationWithTwoHashes(t *testing.T) {
 	}
 }
 
+func TestSupersededKey(t *testing.T) {
+	at := "2026-11-24T08:00:00Z"
+	src := &fakeSource{data: map[string]map[string]any{
+		"chat-ui": {
+			"key_sha256": hashOf("old") + "," + hashOf("new") + "," + hashOf("odd"),
+			// The mark of a hash is found whatever its case; one that is not RFC 3339 is no mark.
+			"superseded_sha256": map[string]any{
+				strings.ToUpper(hashOf("old")): at,
+				hashOf("odd"):                  "last tuesday",
+			},
+		},
+		"batch-jobs": {"key_sha256": hashOf("batch"), "superseded_sha256": "not an object"},
+	}}
+	s, _ := newStore(src)
+	ctx := context.Background()
+	if err := s.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	want, _ := time.Parse(time.RFC3339, at)
+	for key, superseded := range map[string]time.Time{"old": want, "new": {}, "odd": {}, "batch": {}} {
+		c, res := s.Lookup(ctx, key)
+		if res != Found {
+			t.Errorf("%s: %v", key, res)
+			continue
+		}
+		if !c.KeySupersededAt.Equal(superseded) {
+			t.Errorf("%s: superseded at %v, want %v", key, c.KeySupersededAt, superseded)
+		}
+	}
+}
+
 func TestTheReservedNameUnknownCannotAuthenticate(t *testing.T) {
 	src := &fakeSource{data: map[string]map[string]any{
 		"unknown": {"key_sha256": hashOf("key-unknown")},
