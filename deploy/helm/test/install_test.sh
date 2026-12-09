@@ -321,7 +321,7 @@ expect "a model found by its capability" qwen3 \
     "$(kubectl get models.aisa.hlan.net -l capability.aisa.hlan.net/tools -o jsonpath='{.items[*].spec.model}')"
 qwen=$(kubectl get models.aisa.hlan.net -l capability.aisa.hlan.net/tools -o json | jq -c '.items[0] | [.spec.contextLength, .spec.endpoint, .status.available]')
 expect "qwen3's description, endpoint and health" "[32768,\"http://$RELEASE-apisix.$NS.svc.cluster.local/v1\",true]" "$qwen"
-# Whether a model is charged to budgets (#150): the priced one is metered, the free one is not,
+# Whether a model is charged to the consumer's monthly budget (#150): the priced one is metered, the free one is not,
 # and a selector finds either. The prices are read at start, the objects follow on the next pass.
 for _ in $(seq 1 60); do
     metered=$(kubectl get models.aisa.hlan.net -o json | jq -c '[.items[] | [.spec.model, .spec.metered, .metadata.labels["aisa.hlan.net/metered"]]] | sort')

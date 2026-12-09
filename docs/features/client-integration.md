@@ -350,14 +350,14 @@ metadata:
 spec:
   model: "qwen3:8b"       # Name to specify in API requests
   contextLength: 32768
-  metered: false          # True when the model's use is charged to budgets
+  metered: false          # True when the model's use is charged to your monthly budget
 status:
   available: true         # True when at least one backend is healthy
 ```
 
 #### Preferring a model that does not use up the budget
 
-`spec.metered` is `true` when the model's use is charged to budgets, that is when the holder has given it a price above zero, and `false` otherwise. Every model's tokens still count towards the hourly quota; only metered ones count towards the monthly budget. An application that can do a task with more than one model can prefer one that is not metered, and fall back to a metered one when none is available:
+`spec.metered` is `true` when the model's use is charged to the consumer's monthly budget, that is when the holder has given it a price above zero, and `false` otherwise. Every model's tokens still count towards the hourly quota; only metered ones count towards the monthly budget. An application that can do a task with more than one model can prefer one that is not metered, and fall back to a metered one when none is available:
 
 ```bash
 kubectl get models.aisa.hlan.net -l feature.aisa.hlan.net/TextGeneration,aisa.hlan.net/metered=false

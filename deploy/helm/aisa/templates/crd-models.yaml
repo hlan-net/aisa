@@ -63,8 +63,8 @@ spec:
                   type: string
                 metered:
                   description: >-
-                    Whether the model's use is charged to budgets: true when it has a price
-                    above zero in aisa/pricing/<model>. Tokens are counted for every model.
+                    Whether the model's use is charged to the consumer's own monthly budget:
+                    true when it has a price above zero in aisa/pricing/<model>.
                   type: boolean
             status:
               type: object

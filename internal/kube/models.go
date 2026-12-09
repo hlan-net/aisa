@@ -39,11 +39,11 @@ const (
 	labelCapability = "capability.aisa.hlan.net/"
 )
 
-// LabelMetered says whether a model's use is charged to budgets, "true" or "false", as
+// LabelMetered says whether a model's use is charged to the consumer's monthly budget, "true" or "false", as
 // spec.metered does (#150), so that a selector can ask for either.
 const LabelMetered = "aisa.hlan.net/metered"
 
-// MeteredLookup says whether a model's use is charged to budgets: whether it has a price above
+// MeteredLookup says whether a model's use is charged to the consumer's monthly budget: whether it has a price above
 // zero in aisa/pricing/<model>. pricing.Prices implements it, and answers false for a model
 // without a price entry and while the prices have not been read.
 type MeteredLookup interface {
@@ -80,7 +80,7 @@ type ModelsOptions struct {
 	Endpoint string
 	// Install names this aisa install on the objects it writes.
 	Install string
-	// Metered says which models are charged to budgets, spec.metered; nil marks none.
+	// Metered says which models are charged to the consumers' monthly budgets, spec.metered; nil marks none.
 	Metered MeteredLookup
 	// EmptyGrace is how long the catalog may offer no model before the objects are deleted:
 	// it can come back empty although the backends are fine, and the proxy keeps its model
