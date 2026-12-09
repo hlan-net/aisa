@@ -211,6 +211,7 @@ curl -s -H "Authorization: Bearer $AISA_API_KEY" "$AISA_BASE_URL/aisa/limits"
 ```
 
 - The numbers are those an inference response would carry in its headers at that moment: `quota.remaining` and `quota.reset_seconds` are `X-Aisa-Quota-Remaining` and `X-Aisa-Quota-Reset`, `budget.remaining` is `X-Aisa-Budget-Remaining`. A used-up quota or budget is answered with `remaining: 0`, not with an error.
+- `quota.reset_seconds`, like `X-Aisa-Quota-Reset`, is when the window starts to free up: the oldest usage in it expires, which does not always free enough. With `remaining: 0`, a request may still be refused after it; the `Retry-After` of a 429 is what says when to retry.
 - `quota` is `null` when the holder runs aisa without quotas, or aisa could not read the usage at that moment. `budget` is `null` when the consumer has no budget. `period` is the calendar month the budget counts; `on_exhausted` says what happens when it is used up (`reject` or `downgrade`).
 - The request uses no tokens and counts against no quota. The holder sees how often it is called, so poll it when the answer can change what you do, not in a tight loop.
 - Errors are those of the table below: 401 `invalid_api_key`, 403 `no_quota`, 503 `consumers_unavailable`, `quota_unavailable` or `budget_unavailable`, and 503 `aisa_unreachable` when aisa is down.

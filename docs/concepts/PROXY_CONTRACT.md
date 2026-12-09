@@ -91,6 +91,7 @@ proxy:   GET /v1/limits             on aisa
 ```
 
 - The numbers are the ones the decision's headers carry at that moment: `quota.remaining` is `X-Aisa-Quota-Remaining`, `quota.reset_seconds` is `X-Aisa-Quota-Reset`, `budget.remaining` is `X-Aisa-Budget-Remaining`. `spent` is what the consumer has used of the budget in `period`, the calendar month in aisa's time zone. A used-up quota or budget is still answered with 200 and `remaining: 0`.
+- `quota.reset_seconds`, like `X-Aisa-Quota-Reset`, is when the window starts to free up: the oldest usage leaves it, not necessarily enough of it. With `remaining: 0` a request may still be refused after it; when to retry is what the `Retry-After` of a 429 says.
 - `quota` is `null` when quotas are off or Redis did not answer, the cases in which the decision sends no quota headers. `budget` is `null` when the consumer has no budget. Nothing of a group's or a provider account's budget is in the answer: those are the holder's.
 - The `aisa` segment keeps the client's path out of the way of anything an OpenAI-compatible API may define.
 - **The request costs nothing.** It is no decision: it uses no tokens, is counted against no quota and is not in `aisa_decisions_total`. The proxy reports no usage event for it. aisa counts it in `aisa_limits_requests_total{consumer,result}` so that misuse is visible.
