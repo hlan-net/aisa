@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -14,19 +13,16 @@ import (
 
 	"github.com/hlan-net/aisa/internal/apikey"
 	"github.com/hlan-net/aisa/internal/consul"
-	"github.com/hlan-net/aisa/internal/metrics"
+	"github.com/hlan-net/aisa/internal/consumers"
 	"github.com/hlan-net/aisa/internal/server"
 	"github.com/hlan-net/aisa/internal/vault"
 	"github.com/hlan-net/aisa/internal/version"
 )
 
-var validNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
-
+// isValidName reports whether name may name a consumer, by the rules aisa reads the
+// declarations with.
 func isValidName(name string) bool {
-	return len(name) >= 1 && len(name) <= 253 &&
-		name != "." && name != ".." &&
-		validNameRE.MatchString(name) &&
-		name != metrics.ConsumerUnknown
+	return consumers.ValidName(name)
 }
 
 func findExactKVPair(pairs []consul.Pair, exactKey string) *consul.Pair {
@@ -138,6 +134,7 @@ type ConsumerItem struct {
 	Namespace    string `json:"namespace,omitempty"`
 	Secret       string `json:"secret,omitempty"`
 	DefaultModel string `json:"default_model,omitempty"`
+	Group        string `json:"group,omitempty"`
 	HasKey       bool   `json:"has_key"`
 	Status       string `json:"status"` // ready, undeclared, missing_key, invalid
 }
@@ -152,9 +149,14 @@ func parseConsumerItem(p consul.Pair, prefix string, vaultKeys map[string]bool) 
 		Namespace    string `json:"namespace"`
 		Secret       string `json:"secret"`
 		DefaultModel string `json:"default_model"`
+		Group        string `json:"group"`
 	}
 	status := "ready"
 	if err := json.Unmarshal(p.Value, &decl); err != nil {
+		status = "invalid"
+	}
+	group := strings.TrimSpace(decl.Group)
+	if group != "" && !consumers.ValidName(group) {
 		status = "invalid"
 	}
 	hasKey := vaultKeys[name]
@@ -167,6 +169,7 @@ func parseConsumerItem(p consul.Pair, prefix string, vaultKeys map[string]bool) 
 		Namespace:    decl.Namespace,
 		Secret:       decl.Secret,
 		DefaultModel: strings.TrimSpace(decl.DefaultModel),
+		Group:        group,
 		HasKey:       hasKey,
 		Status:       status,
 	}, true
