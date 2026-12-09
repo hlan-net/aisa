@@ -177,6 +177,17 @@ expect "aisa: the decision says what remains of the budget" \
     "$((20000000 - spent_before - 3000))" "$(decide_remaining dev-key-chat-ui "$QWEN")"
 expect "aisa: a consumer without a budget gets no such header" "" \
     "$(decide_remaining dev-key-nobody "$QWEN")"
+# GET /v1/limits (#151): the same numbers, without a request for inference.
+expect "aisa: limits say what remains of the budget, as the decision" \
+    "chat-ui $((20000000 - spent_before - 3000)) 20000000" \
+    "$(curl -fsS -H 'Authorization: Bearer dev-key-chat-ui' "$AISA/v1/limits" | jq -r '"\(.consumer) \(.budget.remaining) \(.budget.monthly_tokens)"')"
+expect "aisa: limits carry the quota and the budget's month" "true true" \
+    "$(curl -fsS -H 'Authorization: Bearer dev-key-chat-ui' "$AISA/v1/limits" |
+        jq -r '"\(.quota.tokens_per_hour > 0 and .quota.remaining <= .quota.tokens_per_hour) \(.budget.period | test("^[0-9]{4}-[0-9]{2}$"))"')"
+expect "aisa: limits of an unknown key" "401" \
+    "$(curl -sS -o /dev/null -w "$HTTP_CODE" -H 'Authorization: Bearer wrong-key' "$AISA/v1/limits")"
+expect "aisa: limits requests counted" "1" \
+    "$(curl -fsS "$AISA/metrics" | awk '$1 == "aisa_limits_requests_total{consumer=\"chat-ui\",result=\"ok\"}" { n = $2 } END { print (n + 0 >= 1) }')"
 # batch-jobs' budget is turned down to one token: its priced requests are downgraded to qwen3,
 # its free ones served, and with on_exhausted reject the priced ones are refused. aisa follows
 # aisa/budgets/ with a blocking query, so a change applies within seconds.
@@ -384,6 +395,8 @@ expect "streaming: usage chunk" "3 3" \
 
 expect "unknown key: 401" "401" "$(chat wrong-key '{"model":"qwen3","messages":[{"role":"user","content":"x"}]}' | head -n1)"
 expect "denied consumer: 429" "429" "$(chat dev-key-blocked '{"model":"qwen3","messages":[{"role":"user","content":"x"}]}' | head -n1)"
+expect "limits through the gateway" "200 chat-ui" \
+    "$(curl -sS -o "$body_file" -w "$HTTP_CODE" -H 'Authorization: Bearer dev-key-chat-ui' "$GATEWAY/v1/aisa/limits") $(jq -r .consumer "$body_file")"
 
 echo "== stub aisa received"
 sleep 2 # http-logger sends asynchronously
@@ -391,8 +404,9 @@ decides=$(curl -fsS "$STUB/debug/requests?kind=decide")
 expect "decide calls" "4" "$(jq length <<<"$decides")"
 expect "decide got the model from the body" "body" "$(jq -r '.[0].model_source' <<<"$decides")"
 expect "decide results" "200 200 401 429" "$(jq -r '[.[].status] | join(" ")' <<<"$decides")"
+expect "limits asked of aisa" "200" "$(curl -fsS "$STUB/debug/requests?kind=limits" | jq -r '[.[].status] | join(" ")')"
 usage=$(curl -fsS "$STUB/debug/requests?kind=usage")
-expect "usage events for every request" "4" "$(jq '[.[].events] | add' <<<"$usage")"
+expect "usage events for every request, none for the limits" "4" "$(jq '[.[].events] | add' <<<"$usage")"
 expect "usage event names the consumer" "chat-ui" "$(jq -r '.[0].body.consumer' <<<"$usage")"
 expect "no consumer key in the stub's records" "0" \
     "$(curl -fsS "$STUB/debug/requests" | grep -o 'dev-key-' | wc -l | tr -d ' ')"

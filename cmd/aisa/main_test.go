@@ -163,7 +163,7 @@ func TestRoutesUsageWrongMethod(t *testing.T) {
 	m := metrics.New("test")
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	srv := server.New(log, m.Handler(), time.Second)
-	routes(srv, http.NotFoundHandler(), ledger.New(m, ledger.NewDedup(10, time.Minute), nil, log, ledger.Options{}), http.NotFoundHandler(), nil)
+	routes(srv, http.NotFoundHandler(), http.NotFoundHandler(), ledger.New(m, ledger.NewDedup(10, time.Minute), nil, log, ledger.Options{}), http.NotFoundHandler(), nil)
 
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/usage", nil))
@@ -183,7 +183,7 @@ func TestRoutesAdmin(t *testing.T) {
 
 	// Without admin handler:
 	srvNoAdmin := server.New(log, m.Handler(), time.Second)
-	routes(srvNoAdmin, http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), nil)
+	routes(srvNoAdmin, http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), nil)
 	rec := httptest.NewRecorder()
 	srvNoAdmin.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/admin", nil))
 	if rec.Code != http.StatusNotFound {
@@ -196,7 +196,7 @@ func TestRoutesAdmin(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("admin-ok"))
 	})
-	routes(srvWithAdmin, http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), adminStub)
+	routes(srvWithAdmin, http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), adminStub)
 
 	rec = httptest.NewRecorder()
 	srvWithAdmin.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/admin", nil))

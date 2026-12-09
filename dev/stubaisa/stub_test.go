@@ -161,6 +161,30 @@ func TestUsage(t *testing.T) {
 	}
 }
 
+func TestLimits(t *testing.T) {
+	srv := newTestStub(t)
+	for _, tc := range []struct {
+		key        string
+		wantStatus int
+		wantBody   string
+	}{
+		{"key-chat", 200, `{"budget":{"monthly_tokens":1000000,"on_exhausted":"reject","period":"2023-11","remaining":1000000,"spent":0},` +
+			`"consumer":"chat-ui","quota":{"remaining":200000,"reset_seconds":3600,"tokens_per_hour":200000}}`},
+		{"key-blocked", 200, `{"budget":{"monthly_tokens":1000000,"on_exhausted":"reject","period":"2023-11","remaining":0,"spent":1000000},` +
+			`"consumer":"blocked","quota":{"remaining":0,"reset_seconds":3600,"tokens_per_hour":200000}}`},
+		{"nope", 401, `{"error":{"code":"invalid_api_key","message":"unknown or invalid consumer key","type":"invalid_request_error"}}`},
+	} {
+		resp := do(t, srv, http.MethodGet, "/v1/limits", "", map[string]string{"Authorization": "Bearer " + tc.key})
+		body, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != tc.wantStatus || strings.TrimSpace(string(body)) != tc.wantBody {
+			t.Errorf("%s: %d %s, want %d %s", tc.key, resp.StatusCode, body, tc.wantStatus, tc.wantBody)
+		}
+	}
+	if recs := records(t, srv, "limits"); len(recs) != 3 || recs[0].Consumer != "chat-ui" || recs[2].Status != 401 {
+		t.Errorf("records = %+v", recs)
+	}
+}
+
 func TestRecordCapacityAndClear(t *testing.T) {
 	srv := newTestStub(t)
 	for _, id := range []string{"1", "2", "3", "4"} {

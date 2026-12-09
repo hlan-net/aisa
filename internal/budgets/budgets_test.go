@@ -179,8 +179,12 @@ func TestCheckAndCharge(t *testing.T) {
 		t.Errorf("broken budget: %+v", v)
 	}
 	v := mo.Check(ctx, "chat-ui", "cloud-large")
-	if v.Outcome != Allow || !v.Applies || v.Limit != 1000 || v.Used != 0 || v.Remaining != 1000 || v.Soft {
+	if v.Outcome != Allow || !v.Applies || v.Limit != 1000 || v.Used != 0 || v.Remaining != 1000 || v.Soft || v.Period != "2026-10" {
 		t.Errorf("fresh: %+v", v)
+	}
+	// Without a model, as GET /v1/limits asks: the same numbers, and the budget does not apply.
+	if v := mo.Check(ctx, "chat-ui", ""); v.Outcome != Allow || v.Applies || v.Limit != 1000 || v.Remaining != 1000 || v.Period != "2026-10" {
+		t.Errorf("no model: %+v", v)
 	}
 
 	// 800 of 1000 used: soft, still allowed; 1000: exhausted on a priced model only.

@@ -59,14 +59,15 @@ expect() {
 }
 
 # render <dir> <decide uri>: renders the template the way a cluster does, with the decision
-# sent to <decide uri> and usage to the stub.
+# sent to <decide uri> and usage to the stub. The limits go beside the decision, to the same
+# host and port.
 render() {
-    local dir=$1 decide=$2
+    local dir=$1 decide=$2 limits=${2%/decide}/limits
     mkdir -p "$dir" "$dir/apisix.yaml.reports"
     chmod 777 "$dir" "$dir/apisix.yaml.reports" # consul-template runs as a user of its own in the container
     docker run --rm --network "$NETWORK" \
         -e CONSUL_HTTP_ADDR=consul:8500 -e VAULT_ADDR=http://vault:8200 -e VAULT_TOKEN=dev-root \
-        -e AISA_DECIDE_URI="$decide" -e AISA_USAGE_URI=http://stub-aisa:8080/v1/usage \
+        -e AISA_DECIDE_URI="$decide" -e AISA_LIMITS_URI="$limits" -e AISA_USAGE_URI=http://stub-aisa:8080/v1/usage \
         -e AISA_RENDER_URI=http://stub-aisa:8080/v1/render \
         -v "$SCRIPT_DIR":/etc/apisix/aisa:ro -v "$dir":/rendered \
         "$CT_IMAGE" -config=/etc/apisix/aisa/consul-template.hcl -once
@@ -117,6 +118,20 @@ models() {
     body=$(curl -sS -w '\n%{http_code} %{content_type}' "$PROXY/v1/models")
     expect "$what: status and content type" "200 application/json" "$(tail -n1 <<<"$body")"
     expect "$what: the models" "$want" "$(head -n -1 <<<"$body" | jq -r '[.data[] | select(.object == "model") | .id] | join(" ")')"
+    sleep 2
+    expect "$what: no usage event" "0" "$(events | grep -c . || true)"
+}
+
+# limits <description> <key> <status> <type>: GET /v1/aisa/limits answers <status>, with an error
+# of <type> (none: the consumer's limits), and no usage event reports it.
+limits() {
+    local what=$1 key=$2 status=$3 type=$4
+    curl -fsS -o /dev/null -X DELETE "$STUB/debug/requests"
+    local got
+    got=$(curl -sS -D "$OUT/headers" -o "$OUT/body" -w "$STATUS" -H "Authorization: Bearer $key" "$PROXY/v1/aisa/limits")
+    expect "$what: status" "$status" "$got"
+    expect "$what: error type" "$type" "$(jq -r '.error.type // "none"' "$OUT/body")"
+    tr -d '\r' <"$OUT/headers" | grep -qi '^x-aisa-request-id: .' || fail "$what: no X-Aisa-Request-Id on the response"
     sleep 2
     expect "$what: no usage event" "0" "$(events | grep -c . || true)"
 }
@@ -206,6 +221,19 @@ one "allowed" dev-key-chat-ui qwen3 200 chat-ui
 one "denied by a quota" dev-key-blocked qwen3 429 ""
 one "unknown key" wrong-key qwen3 401 ""
 models "the model list, a dollar in a name included" "cloud-large down-model llama3.2 qwen3 $DOLLAR_MODEL"
+
+echo "== a consumer's own limits (#151)"
+limits "limits" dev-key-chat-ui 200 none
+expect "limits: aisa's answer" "chat-ui 200000" "$(jq -r '"\(.consumer) \(.quota.remaining)"' "$OUT/body")"
+# aisa gets the client's key, and none of its other headers.
+curl -fsS -o /dev/null -X DELETE "$STUB/debug/requests"
+curl -sS -o /dev/null -H "$CHAT_UI" -H 'X-Custom: from-the-client' -H 'Cookie: session=client' \
+    -H 'X-Aisa-Consumer: smuggled' "$PROXY/v1/aisa/limits"
+sent=$(curl -fsS "$STUB/debug/requests?kind=limits" | jq -r '.[-1].headers | keys[] | ascii_downcase')
+expect "limits: aisa gets the client's key" "authorization" "$(grep -x authorization <<<"$sent" || true)"
+expect "limits: aisa gets none of the client's other headers" "" \
+    "$(grep -E '^(x-custom|cookie|x-aisa-)' <<<"$sent" || true)"
+limits "limits, unknown key" wrong-key 401 invalid_request_error
 
 echo "== embeddings"
 # POST /v1/embeddings takes the same path as a chat: the decision, then the model's route, which
@@ -358,6 +386,7 @@ proxy "$OUT/unreachable"
 one "a model that fails open" any-key qwen3 200 ""
 one "a model that fails closed" any-key cloud-large 503 ""
 models "the model list while aisa is unreachable" "cloud-large llama3.2 qwen3"
+limits "limits while aisa is unreachable" dev-key-chat-ui 503 aisa_unreachable
 
 echo "== a backend whose API is under another path (#91)"
 # The mock serves its API under /v1beta/openai too, as Google's Gemini API does.
