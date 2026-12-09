@@ -53,12 +53,8 @@ func run() error {
 func configFromEnv() (Config, error) {
 	cfg := Config{Keys: map[string]string{}, Rewrites: map[string]map[string]string{}, Deprecated: map[string]string{}}
 
-	for _, pair := range splitList(os.Getenv("STUB_KEYS")) {
-		key, consumer, ok := strings.Cut(pair, "=")
-		if !ok || key == "" || consumer == "" {
-			return cfg, fmt.Errorf("STUB_KEYS: want key=consumer, got %q", pair)
-		}
-		cfg.Keys[key] = consumer
+	if err := parsePairs("STUB_KEYS", "key=consumer", cfg.Keys); err != nil {
+		return cfg, err
 	}
 	for _, rule := range splitList(os.Getenv("STUB_REWRITES")) {
 		consumer, fromTo, ok1 := strings.Cut(rule, ":")
@@ -72,12 +68,8 @@ func configFromEnv() (Config, error) {
 		cfg.Rewrites[consumer][from] = to
 	}
 	cfg.Deny = splitList(os.Getenv("STUB_DENY"))
-	for _, pair := range splitList(os.Getenv("STUB_DEPRECATED")) {
-		key, until, ok := strings.Cut(pair, "=")
-		if !ok || key == "" || until == "" {
-			return cfg, fmt.Errorf("STUB_DEPRECATED: want key=time, got %q", pair)
-		}
-		cfg.Deprecated[key] = until
+	if err := parsePairs("STUB_DEPRECATED", "key=time", cfg.Deprecated); err != nil {
+		return cfg, err
 	}
 	if v := os.Getenv("STUB_CAPACITY"); v != "" {
 		n, err := strconv.Atoi(v)
@@ -97,4 +89,17 @@ func splitList(s string) []string {
 		}
 	}
 	return out
+}
+
+// parsePairs reads the comma-separated name=value pairs of the environment variable name into
+// dst; want describes a pair in the error.
+func parsePairs(name, want string, dst map[string]string) error {
+	for _, pair := range splitList(os.Getenv(name)) {
+		k, v, ok := strings.Cut(pair, "=")
+		if !ok || k == "" || v == "" {
+			return fmt.Errorf("%s: want %s, got %q", name, want, pair)
+		}
+		dst[k] = v
+	}
+	return nil
 }
