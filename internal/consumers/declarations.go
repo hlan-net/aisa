@@ -211,9 +211,10 @@ func (d *Declarations) apply(pairs []consul.Pair) {
 }
 
 // parseDeclaration reads a declaration's JSON value, such as
-// {"quota_profile": "batch", "namespace": "news", "secret": "aisa", "group": "retail-prod"}. Every field is optional,
-// except that namespace and secret come together; fields it does not know are ignored, so a
-// later version can add some. An empty object declares a consumer without a quota.
+// {"quota_profile": "batch", "namespace": "news", "secret": "aisa", "group": "retail-prod"}.
+// Every field is optional, except that namespace and secret come together; fields it does
+// not know are ignored, so a later version can add some. An empty object declares a
+// consumer without a quota.
 func parseDeclaration(value []byte) (Declaration, error) {
 	var raw struct {
 		QuotaProfile *string `json:"quota_profile"`
