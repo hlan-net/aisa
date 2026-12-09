@@ -35,6 +35,7 @@ const (
 	HeaderBudgetRemaining = "X-Aisa-Budget-Remaining"
 	HeaderQuotaRemaining  = "X-Aisa-Quota-Remaining"
 	HeaderQuotaReset      = "X-Aisa-Quota-Reset"
+	HeaderKeyDeprecated   = "X-Aisa-Key-Deprecated"
 	HeaderRequestID       = "X-Request-Id"
 )
 
@@ -86,6 +87,9 @@ type Options struct {
 	// Models resolves aliases to their models and tells a name aisa does not know (#89). Nil:
 	// the requested name is taken as it is.
 	Models Resolver
+	// KeyGrace is how long a superseded key stays valid (AISA_KEY_ROTATION_GRACE): an allowed
+	// request made with one carries X-Aisa-Key-Deprecated, its mark plus KeyGrace (#149).
+	KeyGrace time.Duration
 }
 
 // Handler answers /v1/decide.
@@ -160,6 +164,13 @@ func (h *Handler) decide(w http.ResponseWriter, r *http.Request) string {
 	if qh.remaining != "" {
 		w.Header().Set(HeaderQuotaRemaining, qh.remaining)
 		w.Header().Set(HeaderQuotaReset, qh.reset)
+	}
+	if !consumer.KeySupersededAt.IsZero() {
+		// The key has been replaced, and stops working at the end of the grace period: tell the
+		// application, through the proxy, and count it for the holder.
+		expires := consumer.KeySupersededAt.Add(h.opts.KeyGrace).UTC().Format(time.RFC3339)
+		w.Header().Set(HeaderKeyDeprecated, expires)
+		h.metrics.DeprecatedKeyRequests.WithLabelValues(consumer.Name).Inc()
 	}
 	w.WriteHeader(http.StatusOK)
 	h.metrics.Decisions.WithLabelValues(consumer.Name, rt.result).Inc()

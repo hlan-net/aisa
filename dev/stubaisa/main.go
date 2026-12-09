@@ -7,6 +7,8 @@
 //	STUB_KEYS      key=consumer pairs, comma-separated          dev-key-chat=chat-ui,dev-key-batch=batch-jobs
 //	STUB_REWRITES  consumer:from=to rules, comma-separated     batch-jobs:cloud-large=qwen3
 //	STUB_DENY      consumers that get 429, comma-separated     blocked
+//	STUB_DEPRECATED key=time pairs: X-Aisa-Key-Deprecated for  dev-key-old=2026-12-01T08:00:00Z
+//	               the allowed requests made with the key
 //	STUB_CAPACITY  requests kept for /debug/requests           1000 (the default)
 package main
 
@@ -49,14 +51,10 @@ func run() error {
 }
 
 func configFromEnv() (Config, error) {
-	cfg := Config{Keys: map[string]string{}, Rewrites: map[string]map[string]string{}}
+	cfg := Config{Keys: map[string]string{}, Rewrites: map[string]map[string]string{}, Deprecated: map[string]string{}}
 
-	for _, pair := range splitList(os.Getenv("STUB_KEYS")) {
-		key, consumer, ok := strings.Cut(pair, "=")
-		if !ok || key == "" || consumer == "" {
-			return cfg, fmt.Errorf("STUB_KEYS: want key=consumer, got %q", pair)
-		}
-		cfg.Keys[key] = consumer
+	if err := parsePairs("STUB_KEYS", "key=consumer", cfg.Keys); err != nil {
+		return cfg, err
 	}
 	for _, rule := range splitList(os.Getenv("STUB_REWRITES")) {
 		consumer, fromTo, ok1 := strings.Cut(rule, ":")
@@ -70,6 +68,9 @@ func configFromEnv() (Config, error) {
 		cfg.Rewrites[consumer][from] = to
 	}
 	cfg.Deny = splitList(os.Getenv("STUB_DENY"))
+	if err := parsePairs("STUB_DEPRECATED", "key=time", cfg.Deprecated); err != nil {
+		return cfg, err
+	}
 	if v := os.Getenv("STUB_CAPACITY"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n <= 0 {
@@ -88,4 +89,17 @@ func splitList(s string) []string {
 		}
 	}
 	return out
+}
+
+// parsePairs reads the comma-separated name=value pairs of the environment variable name into
+// dst; want describes a pair in the error.
+func parsePairs(name, want string, dst map[string]string) error {
+	for _, pair := range splitList(os.Getenv(name)) {
+		k, v, ok := strings.Cut(pair, "=")
+		if !ok || k == "" || v == "" {
+			return fmt.Errorf("%s: want %s, got %q", name, want, pair)
+		}
+		dst[k] = v
+	}
+	return nil
 }
