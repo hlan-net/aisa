@@ -137,6 +137,46 @@ func TestCreateBodiesAreBounded(t *testing.T) {
 	}
 }
 
+// The limit holds for the whole body, not for its first JSON value: a valid request followed by
+// more than maxBody of white space is refused as one of the same size inside a value is, by the
+// create handlers and by the budgets' PUT alike. Anything but white space after the value is
+// refused too, so a request is one JSON value; trailing white space below the limit is not.
+func TestCreateBodiesAreOneBoundedValue(t *testing.T) {
+	padding := strings.Repeat(" ", maxBody)
+	cases := []struct {
+		name, method, target, body string
+		want                       int
+	}{
+		{"consumer padded past the limit", http.MethodPost, "/admin/api/consumers",
+			`{"name":"big","quota_profile":"batch","generate_key":true}` + padding, http.StatusBadRequest},
+		{"quota padded past the limit", http.MethodPost, "/admin/api/quotas",
+			`{"name":"big","tokens_per_hour":1000}` + padding, http.StatusBadRequest},
+		{"budget padded past the limit", http.MethodPut, "/admin/api/budgets/chat-ui",
+			`{"monthly_tokens":1000}` + padding, http.StatusBadRequest},
+		{"consumer with a second value", http.MethodPost, "/admin/api/consumers",
+			`{"name":"two","quota_profile":"batch","generate_key":true} {"name":"three"}`, http.StatusBadRequest},
+		{"quota with trailing data", http.MethodPost, "/admin/api/quotas",
+			`{"name":"two","tokens_per_hour":1000}x`, http.StatusBadRequest},
+		{"consumer with a trailing newline", http.MethodPost, "/admin/api/consumers",
+			`{"name":"nl","quota_profile":"batch","generate_key":true}` + "\n", http.StatusCreated},
+		{"quota with trailing white space", http.MethodPost, "/admin/api/quotas",
+			`{"name":"nl","tokens_per_hour":1000}` + " \r\n\t", http.StatusCreated},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h, mc, _ := setupTestHandler()
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, newJSONRequest(tc.method, tc.target, tc.body))
+			if w.Code != tc.want {
+				t.Fatalf("%s %s: status %d, want %d: %s", tc.method, tc.target, w.Code, tc.want, w.Body)
+			}
+			if tc.want == http.StatusBadRequest && len(mc.pairs) != 0 {
+				t.Errorf("a refused body wrote to Consul: %v", mc.pairs)
+			}
+		})
+	}
+}
+
 // What is validated, stored and answered is the request without the white space around its
 // values: a namespace of spaces is no namespace, not an empty one in the declaration.
 func TestCreateConsumerTrimsValues(t *testing.T) {

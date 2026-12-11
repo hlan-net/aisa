@@ -6,6 +6,8 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -153,9 +155,16 @@ func protectJSON(next http.HandlerFunc) http.HandlerFunc {
 // a few fields.
 const maxBody = 64 << 10
 
-// decodeBody reads the request's JSON body into v, and no more than maxBody of it.
+// decodeBody reads the request's JSON body into v, and no more than maxBody of it. The whole
+// body is read before it is parsed, as putBudget reads a budget, so a body above maxBody is
+// refused even when a JSON value ends before the limit, and a body with anything but white
+// space after its value is refused as well.
 func decodeBody(w http.ResponseWriter, r *http.Request, v any) error {
-	return json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(v)
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+	if err != nil {
+		return fmt.Errorf("read: %w", err)
+	}
+	return json.Unmarshal(body, v)
 }
 
 // writeJSON writes status and encodes v as JSON to w.
