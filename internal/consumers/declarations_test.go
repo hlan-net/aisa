@@ -33,7 +33,7 @@ func TestParseDeclaration(t *testing.T) {
 		"empty namespace":    {`{"namespace": " ", "secret": "aisa"}`, Declaration{}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, err := parseDeclaration([]byte(tc.value))
+			got, err := ParseDeclaration([]byte(tc.value))
 			if tc.bad {
 				if err == nil {
 					t.Fatalf("parsed %+v, want an error", got)

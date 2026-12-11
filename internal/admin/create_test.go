@@ -53,6 +53,51 @@ func TestRotateKeyOfDeletedSecret(t *testing.T) {
 	}
 }
 
+// A declaration that aisa refuses, and answers 503 for, is not listed as ready.
+func TestConsumerStatusIsAisasReading(t *testing.T) {
+	h, mc, mv := setupTestHandler()
+	for name, value := range map[string]string{
+		"ok":        `{"quota_profile": " standard "}`,
+		"half":      `{"namespace": "news"}`,
+		"null":      `null`,
+		"array":     `[]`,
+		"not-json":  `{`,
+		"unknown":   `{}`,
+		"no-key-ok": `{}`,
+	} {
+		mc.pairs["aisa/consumers/"+name] = []byte(value)
+		if name != "no-key-ok" {
+			mv.secrets["secret/aisa/consumers/"+name] = map[string]any{"key_sha256": strings.Repeat("a", 64)}
+		}
+	}
+	items, err := h.fetchConsumers(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"ok": "ready", "half": "invalid", "null": "invalid", "array": "invalid",
+		"not-json": "invalid", "unknown": "invalid", "no-key-ok": "missing_key",
+	}
+	for _, it := range items {
+		if it.Status != want[it.Name] {
+			t.Errorf("status of %q = %q, want %q", it.Name, it.Status, want[it.Name])
+		}
+		switch it.Name {
+		case "ok":
+			if it.QuotaProfile != "standard" {
+				t.Errorf("quota profile of ok = %q, want it as aisa reads it", it.QuotaProfile)
+			}
+		case "half":
+			if it.Namespace != "news" {
+				t.Errorf("namespace of half = %q, want what can be read of it", it.Namespace)
+			}
+		}
+	}
+	if len(items) != len(want) {
+		t.Errorf("%d consumers listed, want %d", len(items), len(want))
+	}
+}
+
 func TestCreateBodiesAreBounded(t *testing.T) {
 	h, mc, _ := setupTestHandler()
 	huge := `{"name":"big","quota_profile":"` + strings.Repeat("x", maxBody) + `"}`

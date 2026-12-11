@@ -14,6 +14,7 @@ import (
 
 	"github.com/hlan-net/aisa/internal/apikey"
 	"github.com/hlan-net/aisa/internal/consul"
+	"github.com/hlan-net/aisa/internal/consumers"
 	"github.com/hlan-net/aisa/internal/metrics"
 	"github.com/hlan-net/aisa/internal/server"
 	"github.com/hlan-net/aisa/internal/vault"
@@ -153,9 +154,15 @@ func parseConsumerItem(p consul.Pair, prefix string, vaultKeys map[string]bool) 
 		Secret       string `json:"secret"`
 		DefaultModel string `json:"default_model"`
 	}
+	// The status is aisa's own reading of the declaration: one it refuses, whose keys it answers
+	// 503, is invalid here too. What can be read of such a declaration is still shown.
 	status := "ready"
-	if err := json.Unmarshal(p.Value, &decl); err != nil {
+	if parsed, err := consumers.ParseDeclaration(p.Value); err != nil || name == metrics.ConsumerUnknown {
 		status = "invalid"
+		_ = json.Unmarshal(p.Value, &decl)
+	} else {
+		decl.QuotaProfile, decl.Namespace, decl.Secret, decl.DefaultModel =
+			parsed.QuotaProfile, parsed.Namespace, parsed.Secret, parsed.DefaultModel
 	}
 	hasKey := vaultKeys[name]
 	if !hasKey && status == "ready" {
