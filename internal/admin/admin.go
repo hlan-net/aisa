@@ -42,6 +42,8 @@ type Options struct {
 	ConsulPrefix string // Prefix in Consul KV, defaults to "aisa"
 	VaultMount   string // KV v2 mount in Vault, defaults to "secret"
 	VaultPrefix  string // Prefix in Vault KV v2 mount, defaults to "aisa"
+	// Service is the backends' service name in the Consul catalog, "aisa-backend" when empty.
+	Service string
 	// Budgets reports the consumers' use of their monthly budgets; nil when aisa counts none.
 	Budgets UsageReporter
 	// MetricsAddr is the address /metrics is served on when that is not the address of the
@@ -74,6 +76,9 @@ func New(c ConsulClient, v VaultClient, m *metrics.Metrics, log *slog.Logger, op
 		opts.VaultPrefix = "aisa"
 	}
 	opts.VaultPrefix = strings.Trim(opts.VaultPrefix, "/")
+	if opts.Service == "" {
+		opts.Service = "aisa-backend"
+	}
 
 	h := &Handler{
 		consul:  c,

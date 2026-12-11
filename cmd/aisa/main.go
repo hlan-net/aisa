@@ -279,6 +279,7 @@ func adminOptions(cfg config.Config, usage admin.UsageReporter) admin.Options {
 		ConsulPrefix: cfg.Consul.Prefix,
 		VaultMount:   cfg.Vault.KVMount,
 		VaultPrefix:  cfg.Vault.Prefix,
+		Service:      backendService,
 		Budgets:      usage,
 		MetricsAddr:  cfg.MetricsAddr,
 	}

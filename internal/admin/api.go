@@ -721,7 +721,7 @@ func (h *Handler) deleteQuota(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "name": name})
 }
 
-// BackendItem is a registered instance of aisa-backend in Consul.
+// BackendItem is a registered instance of the backends' service in Consul.
 type BackendItem struct {
 	ID         string   `json:"id"`
 	Service    string   `json:"service"`
@@ -768,7 +768,7 @@ func parseBackendModels(meta map[string]string) []string {
 }
 
 func (h *Handler) fetchBackends(ctx context.Context) ([]BackendItem, error) {
-	instances, err := h.consul.Health(ctx, "aisa-backend")
+	instances, err := h.consul.Health(ctx, h.opts.Service)
 	if err != nil {
 		return nil, fmt.Errorf("consul health: %w", err)
 	}
