@@ -247,8 +247,21 @@ type CreateConsumerResponse struct {
 	Message      string `json:"message,omitempty"`
 }
 
+// trimmed returns the request without the white space around its values, so that what is
+// validated, what is stored and what is answered are the same.
+func (req CreateConsumerRequest) trimmed() CreateConsumerRequest {
+	req.Name = strings.TrimSpace(req.Name)
+	req.QuotaProfile = strings.TrimSpace(req.QuotaProfile)
+	req.Namespace = strings.TrimSpace(req.Namespace)
+	req.Secret = strings.TrimSpace(req.Secret)
+	req.DefaultModel = strings.TrimSpace(req.DefaultModel)
+	req.CustomKey = strings.TrimSpace(req.CustomKey)
+	return req
+}
+
+// validateCreateConsumer checks a request that trimmed has been through.
 func validateCreateConsumer(req CreateConsumerRequest) error {
-	name := strings.TrimSpace(req.Name)
+	name := req.Name
 	if name == "" {
 		return errors.New(errConsumerNameRequired)
 	}
@@ -261,7 +274,7 @@ func validateCreateConsumer(req CreateConsumerRequest) error {
 	if req.Namespace != "" && (req.GenerateKey || req.CustomKey != "") {
 		return errors.New("keys for Kubernetes-managed consumers (with namespace/secret) are managed by Kubernetes Secrets; manual key issuance is not permitted")
 	}
-	if req.CustomKey != "" && len(strings.TrimSpace(req.CustomKey)) < apikey.MinCustomKeyLength {
+	if req.CustomKey != "" && len(req.CustomKey) < apikey.MinCustomKeyLength {
 		return apikey.ErrKeyTooShort
 	}
 	return nil
@@ -270,14 +283,14 @@ func validateCreateConsumer(req CreateConsumerRequest) error {
 func encodeConsumerDeclaration(req CreateConsumerRequest) ([]byte, error) {
 	decl := map[string]string{}
 	if req.QuotaProfile != "" {
-		decl["quota_profile"] = strings.TrimSpace(req.QuotaProfile)
+		decl["quota_profile"] = req.QuotaProfile
 	}
 	if req.Namespace != "" && req.Secret != "" {
-		decl["namespace"] = strings.TrimSpace(req.Namespace)
-		decl["secret"] = strings.TrimSpace(req.Secret)
+		decl["namespace"] = req.Namespace
+		decl["secret"] = req.Secret
 	}
-	if dm := strings.TrimSpace(req.DefaultModel); dm != "" {
-		decl["default_model"] = dm
+	if req.DefaultModel != "" {
+		decl["default_model"] = req.DefaultModel
 	}
 	return json.Marshal(decl)
 }
@@ -291,8 +304,7 @@ func resolveConsumerKey(req CreateConsumerRequest) (plaintext, keyHash string, e
 		return plaintext, apikey.Hash(plaintext), nil
 	}
 	if req.CustomKey != "" {
-		plaintext = strings.TrimSpace(req.CustomKey)
-		return plaintext, apikey.Hash(plaintext), nil
+		return req.CustomKey, apikey.Hash(req.CustomKey), nil
 	}
 	return "", "", nil
 }
@@ -350,15 +362,16 @@ func (h *Handler) checkKeyHashUnique(ctx context.Context, keyHash, excludeConsum
 func (h *Handler) createConsumer(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var req CreateConsumerRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeBody(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return
 	}
+	req = req.trimmed()
 	if err := validateCreateConsumer(req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	name := strings.TrimSpace(req.Name)
+	name := req.Name
 
 	plaintext, keyHash, err := resolveConsumerKey(req)
 	if err != nil {
@@ -416,7 +429,7 @@ func (h *Handler) createConsumer(w http.ResponseWriter, r *http.Request) {
 			QuotaProfile: req.QuotaProfile,
 			Namespace:    req.Namespace,
 			Secret:       req.Secret,
-			DefaultModel: strings.TrimSpace(req.DefaultModel),
+			DefaultModel: req.DefaultModel,
 			HasKey:       hasKey,
 			Status:       "ready",
 		},
@@ -610,7 +623,7 @@ func (h *Handler) listQuotas(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) createQuota(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var req QuotaItem
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeBody(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return
 	}

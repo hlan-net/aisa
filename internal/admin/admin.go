@@ -144,6 +144,15 @@ func protectJSON(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// maxBody bounds the JSON bodies the admin API reads: a consumer, a quota profile or a budget is
+// a few fields.
+const maxBody = 64 << 10
+
+// decodeBody reads the request's JSON body into v, and no more than maxBody of it.
+func decodeBody(w http.ResponseWriter, r *http.Request, v any) error {
+	return json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(v)
+}
+
 // writeJSON writes status and encodes v as JSON to w.
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")

@@ -13,11 +13,7 @@ import (
 	"github.com/hlan-net/aisa/internal/consul"
 )
 
-const (
-	pathBudgets = "/budgets/"
-	// maxBudgetBody bounds the body of PUT /admin/api/budgets/{name}; a budget is a few fields.
-	maxBudgetBody = 64 << 10
-)
+const pathBudgets = "/budgets/"
 
 // UsageReporter reports a consumer's tokens in the current month; budgets.Monthly implements it.
 type UsageReporter interface {
@@ -160,7 +156,7 @@ func (h *Handler) putBudget(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBudgetBody))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return
