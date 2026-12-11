@@ -16,6 +16,7 @@ import (
 	"github.com/hlan-net/aisa/internal/consul"
 	"github.com/hlan-net/aisa/internal/consumers"
 	"github.com/hlan-net/aisa/internal/metrics"
+	"github.com/hlan-net/aisa/internal/quotas"
 	"github.com/hlan-net/aisa/internal/server"
 	"github.com/hlan-net/aisa/internal/vault"
 	"github.com/hlan-net/aisa/internal/version"
@@ -83,7 +84,7 @@ func (h *Handler) overview(w http.ResponseWriter, r *http.Request) {
 
 	// Count consumers
 	consumers, _ := h.fetchConsumers(ctx)
-	quotas, _ := h.fetchQuotas(ctx)
+	profiles, _ := h.fetchQuotas(ctx)
 	backends, _ := h.fetchBackends(ctx)
 
 	// Count unique models
@@ -114,7 +115,7 @@ func (h *Handler) overview(w http.ResponseWriter, r *http.Request) {
 		Counts: OverviewCounts{
 			Consumers: len(consumers),
 			Keys:      keyCount,
-			Quotas:    len(quotas),
+			Quotas:    len(profiles),
 			Backends:  len(backends),
 			Models:    len(modelSet),
 		},
@@ -593,18 +594,17 @@ func (h *Handler) fetchQuotas(ctx context.Context) ([]QuotaItem, error) {
 		if name == "" || strings.HasSuffix(name, "/") {
 			continue
 		}
-		var q struct {
-			TokensPerHour int64  `json:"tokens_per_hour"`
-			DefaultModel  string `json:"default_model"`
-		}
-		if err := json.Unmarshal(p.Value, &q); err != nil {
+		// As aisa's loader reads it: a profile it refuses, without tokens_per_hour or with a
+		// negative one, is answered 503 for its consumers and is invalid here too.
+		q, err := quotas.ParseProfile(p.Value)
+		if err != nil {
 			items = append(items, QuotaItem{Name: name, Status: "invalid"})
 			continue
 		}
 		items = append(items, QuotaItem{
 			Name:          name,
 			TokensPerHour: q.TokensPerHour,
-			DefaultModel:  strings.TrimSpace(q.DefaultModel),
+			DefaultModel:  q.DefaultModel,
 			Status:        "ready",
 		})
 	}

@@ -98,6 +98,30 @@ func TestConsumerStatusIsAisasReading(t *testing.T) {
 	}
 }
 
+// A quota profile that aisa refuses is not listed as ready with a limit of 0.
+func TestQuotaStatusIsAisasReading(t *testing.T) {
+	h, mc, _ := setupTestHandler()
+	mc.pairs["aisa/quotas/ok"] = []byte(`{"tokens_per_hour": 1000, "default_model": " qwen3 "}`)
+	mc.pairs["aisa/quotas/no-limit"] = []byte(`{}`)
+	mc.pairs["aisa/quotas/negative"] = []byte(`{"tokens_per_hour": -1}`)
+	items, err := h.fetchQuotas(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"ok": "ready", "no-limit": "invalid", "negative": "invalid"}
+	if len(items) != len(want) {
+		t.Fatalf("%d profiles listed, want %d", len(items), len(want))
+	}
+	for _, it := range items {
+		if it.Status != want[it.Name] {
+			t.Errorf("status of %q = %q, want %q", it.Name, it.Status, want[it.Name])
+		}
+		if it.Name == "ok" && (it.TokensPerHour != 1000 || it.DefaultModel != "qwen3") {
+			t.Errorf("ok = %+v", it)
+		}
+	}
+}
+
 func TestCreateBodiesAreBounded(t *testing.T) {
 	h, mc, _ := setupTestHandler()
 	huge := `{"name":"big","quota_profile":"` + strings.Repeat("x", maxBody) + `"}`
