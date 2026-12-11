@@ -1,13 +1,57 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/hlan-net/aisa/internal/metrics"
+	"github.com/hlan-net/aisa/internal/vault"
 )
+
+// deletedVault is a Vault whose every secret is at a version that is deleted: a read finds
+// nothing and names that version, and a write must be on it.
+type deletedVault struct {
+	*mockVault
+	version int
+	wrote   map[string]any
+}
+
+func (v *deletedVault) ReadVersion(context.Context, string, string) (map[string]any, int, error) {
+	return nil, v.version, vault.ErrNotFound
+}
+
+func (v *deletedVault) Write(_ context.Context, _, _ string, data map[string]any, cas int) error {
+	if cas != v.version {
+		return vault.ErrConflict
+	}
+	v.wrote = data
+	return nil
+}
+
+// A consumer whose secret in Vault is deleted, not destroyed, still has a current version, and
+// the new key is written on that version, not as a secret that does not exist yet.
+func TestRotateKeyOfDeletedSecret(t *testing.T) {
+	mc := newMockConsul()
+	mc.pairs["aisa/consumers/chat-ui"] = []byte(`{"quota_profile":"standard"}`)
+	mv := &deletedVault{mockVault: newMockVault(), version: 3}
+	h := New(mc, mv, metrics.New("test"), slog.New(slog.NewJSONHandler(io.Discard, nil)), Options{})
+
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, newJSONRequest(http.MethodPost, "/admin/api/consumers/chat-ui/rotate-key", "{}"))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d, want 200: %s", w.Code, w.Body)
+	}
+	if hash, _ := mv.wrote["key_sha256"].(string); len(hash) != 64 {
+		t.Errorf("written secret = %v, want a key_sha256", mv.wrote)
+	}
+}
 
 func TestCreateBodiesAreBounded(t *testing.T) {
 	h, mc, _ := setupTestHandler()

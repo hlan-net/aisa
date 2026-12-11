@@ -318,7 +318,14 @@ func (h *Handler) writeConsumerKey(ctx context.Context, name, keyHash string) er
 	if err != nil && !errors.Is(err, vault.ErrNotFound) {
 		return fmt.Errorf("vault read version: %w", err)
 	}
-	data := make(map[string]any)
+	return h.vault.Write(ctx, h.opts.VaultMount, vaultPath, withKeyHash(existing, keyHash), version)
+}
+
+// withKeyHash returns a consumer's secret with keyHash as its only key. The fields aisa does
+// not know are kept. Those of a key that aisa issued into a Kubernetes Secret, its age and the
+// keys in their grace period, describe the key that is replaced and go with it.
+func withKeyHash(existing map[string]any, keyHash string) map[string]any {
+	data := make(map[string]any, len(existing)+1)
 	for k, v := range existing {
 		data[k] = v
 	}
@@ -326,7 +333,7 @@ func (h *Handler) writeConsumerKey(ctx context.Context, name, keyHash string) er
 	delete(data, "issued_at")
 	delete(data, "superseded_sha256")
 	delete(data, "unwritten_sha256")
-	return h.vault.Write(ctx, h.opts.VaultMount, vaultPath, data, version)
+	return data
 }
 
 func (h *Handler) checkKeyHashUnique(ctx context.Context, keyHash, excludeConsumer string) (string, error) {
@@ -527,10 +534,7 @@ func (h *Handler) rotateConsumerKey(w http.ResponseWriter, r *http.Request) {
 	// Read existing Vault record with check-and-set version
 	vaultPath := h.opts.VaultPrefix + pathConsumers + name
 	data, version, err := h.vault.ReadVersion(ctx, h.opts.VaultMount, vaultPath)
-	if errors.Is(err, vault.ErrNotFound) {
-		version = 0
-		data = map[string]any{}
-	} else if err != nil {
+	if err != nil && !errors.Is(err, vault.ErrNotFound) {
 		h.log.Error("vault read version failed", "consumer", name, "error", err)
 		writeError(w, http.StatusInternalServerError, "vault read version: "+err.Error())
 		return
@@ -545,16 +549,7 @@ func (h *Handler) rotateConsumerKey(w http.ResponseWriter, r *http.Request) {
 
 	// Standalone consumers have no Kubernetes Secret reconciler to clean grace periods.
 	// Replace key_sha256 immediately while preserving all unknown fields.
-	newData := make(map[string]any)
-	for k, v := range data {
-		newData[k] = v
-	}
-	newData["key_sha256"] = newHash
-	delete(newData, "issued_at")
-	delete(newData, "superseded_sha256")
-	delete(newData, "unwritten_sha256")
-
-	if err := h.vault.Write(ctx, h.opts.VaultMount, vaultPath, newData, version); err != nil {
+	if err := h.vault.Write(ctx, h.opts.VaultMount, vaultPath, withKeyHash(data, newHash), version); err != nil {
 		if errors.Is(err, vault.ErrConflict) {
 			writeError(w, http.StatusConflict, "vault check-and-set conflict")
 			return
