@@ -163,3 +163,34 @@ func TestCreateConsumerTrimsValues(t *testing.T) {
 		t.Errorf("declaration = %v, want %v", decl, want)
 	}
 }
+
+// unreadableVault is a Vault whose secrets are listed and cannot be read.
+type unreadableVault struct {
+	*mockVault
+}
+
+func (v *unreadableVault) Read(context.Context, string, string) (map[string]any, error) {
+	return nil, fmt.Errorf("vault: 503")
+}
+
+// A custom key is not stored when the other consumers' keys cannot be read to compare it with:
+// the check fails, it does not pass.
+func TestCustomKeyCheckFailsClosed(t *testing.T) {
+	mc := newMockConsul()
+	mv := &unreadableVault{mockVault: newMockVault()}
+	mv.secrets["secret/aisa/consumers/tool-a"] = map[string]any{"key_sha256": "x"}
+	h := New(mc, mv, metrics.New("test"), slog.New(slog.NewJSONHandler(io.Discard, nil)), Options{})
+
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, newJSONRequest(http.MethodPost, "/admin/api/consumers",
+		`{"name":"tool-b","custom_key":"secret-api-key-12345"}`))
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("status %d, want 500: %s", w.Code, w.Body)
+	}
+	if _, ok := mc.pairs["aisa/consumers/tool-b"]; ok {
+		t.Error("the consumer was declared although its key could not be checked")
+	}
+	if _, ok := mv.secrets["secret/aisa/consumers/tool-b"]; ok {
+		t.Error("the key was stored although it could not be checked")
+	}
+}

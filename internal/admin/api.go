@@ -344,6 +344,9 @@ func withKeyHash(existing map[string]any, keyHash string) map[string]any {
 	return data
 }
 
+// checkKeyHashUnique returns the name of another consumer that already has keyHash, or "" when
+// none has. It fails when a consumer's secret cannot be read: aisa refuses a key that two
+// consumers share, so a custom key is not stored on a check that could not be made.
 func (h *Handler) checkKeyHashUnique(ctx context.Context, keyHash, excludeConsumer string) (string, error) {
 	if h.vault == nil || keyHash == "" {
 		return "", nil
@@ -362,8 +365,13 @@ func (h *Handler) checkKeyHashUnique(ctx context.Context, keyHash, excludeConsum
 			continue
 		}
 		data, err := h.vault.Read(ctx, h.opts.VaultMount, h.opts.VaultPrefix+pathConsumers+otherName)
-		if err != nil {
+		if errors.Is(err, vault.ErrNotFound) {
+			// Listed and gone since, or deleted: it holds no key.
 			continue
+		}
+		if err != nil {
+			// A consumer that cannot be read may hold this key: the check does not pass on it.
+			return "", fmt.Errorf("read vault consumer %q: %w", otherName, err)
 		}
 		for _, hsh := range apikey.SplitHashes(fmt.Sprint(data["key_sha256"])) {
 			if hsh == keyHash {
