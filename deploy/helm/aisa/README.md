@@ -56,7 +56,7 @@ The full list with comments is in [`values.yaml`](./values.yaml). The ones an in
 | `serviceMonitor.enabled`, `prometheusRule.enabled` | `false`, `false` | With the Prometheus Operator: scrape aisa's metrics, and alert on them; `prometheusRule.labels` so that the Prometheus selects the rule, e.g. `release: kube-prometheus-stack` |
 | `networkPolicy.extraFrom` | none | Who may reach aisa's metrics port 9090, e.g. Prometheus. Not the API: a peer here cannot send usage events or ask for decisions (#46) |
 | `global.aisa.fullnameOverride` | none | The name of aisa's objects; global, so the proxy finds aisa's Service by it |
-| `extraEnv`, `extraVolumes`, `extraVolumeMounts` | none | e.g. `VAULT_CACERT` with a CA from a ConfigMap |
+| `extraEnv`, `extraVolumes`, `extraVolumeMounts` | none | e.g. `VAULT_CACERT` with a CA from a ConfigMap. `extraEnv` is also how to set a variable of aisa that the chart has no value for, such as `AISA_LEDGER_DEDUP_CAPACITY`, `AISA_LEDGER_DEDUP_TTL` or `AISA_CONSUMER_REFRESH`; the comment at the top of `cmd/aisa/main.go` lists them all with their defaults |
 | `apisix.*` | | The proxy's values ([`proxies/apisix/chart/values.yaml`](../../../proxies/apisix/chart/values.yaml)) |
 
 ## Working on the charts
