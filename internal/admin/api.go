@@ -481,25 +481,20 @@ func (h *Handler) createConsumer(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) deleteConsumer(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	name := strings.TrimSpace(r.PathValue("name"))
-	if name == "" {
-		writeError(w, http.StatusBadRequest, errConsumerNameRequired)
-		return
-	}
-	if !isValidName(name) {
-		writeError(w, http.StatusBadRequest, errInvalidConsumerName)
+	name, ok := consumerName(w, r)
+	if !ok {
 		return
 	}
 
 	// Check consumer existence in Consul
 	consulKey := h.opts.ConsulPrefix + pathConsumers + name
-	pairs, _, err := h.consul.List(ctx, consulKey, 0, 0)
+	declared, err := h.lookup(ctx, consulKey)
 	if err != nil {
 		h.log.Error("consul list consumer failed", "consumer", name, "error", err)
 		writeError(w, http.StatusInternalServerError, errConsulListPrefix+err.Error())
 		return
 	}
-	if findExactKVPair(pairs, consulKey) == nil {
+	if declared == nil {
 		writeError(w, http.StatusNotFound, "consumer not found")
 		return
 	}
@@ -526,13 +521,8 @@ func (h *Handler) deleteConsumer(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) rotateConsumerKey(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	name := strings.TrimSpace(r.PathValue("name"))
-	if name == "" {
-		writeError(w, http.StatusBadRequest, errConsumerNameRequired)
-		return
-	}
-	if !isValidName(name) {
-		writeError(w, http.StatusBadRequest, errInvalidConsumerName)
+	name, ok := consumerName(w, r)
+	if !ok {
 		return
 	}
 	if h.vault == nil {
@@ -542,13 +532,12 @@ func (h *Handler) rotateConsumerKey(w http.ResponseWriter, r *http.Request) {
 
 	// Check declaration in Consul: refuse for Kubernetes-managed consumers
 	consulKey := h.opts.ConsulPrefix + pathConsumers + name
-	pairs, _, err := h.consul.List(ctx, consulKey, 0, 0)
+	pair, err := h.lookup(ctx, consulKey)
 	if err != nil {
 		h.log.Error("consul list consumer failed", "consumer", name, "error", err)
 		writeError(w, http.StatusInternalServerError, errConsulListPrefix+err.Error())
 		return
 	}
-	pair := findExactKVPair(pairs, consulKey)
 	if pair == nil {
 		writeError(w, http.StatusNotFound, "consumer not found")
 		return
@@ -703,13 +692,13 @@ func (h *Handler) deleteQuota(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := h.opts.ConsulPrefix + pathQuotas + name
-	pairs, _, err := h.consul.List(ctx, key, 0, 0)
+	profile, err := h.lookup(ctx, key)
 	if err != nil {
 		h.log.Error("consul list quota failed", "profile", name, "error", err)
 		writeError(w, http.StatusInternalServerError, errConsulListPrefix+err.Error())
 		return
 	}
-	if findExactKVPair(pairs, key) == nil {
+	if profile == nil {
 		writeError(w, http.StatusNotFound, "quota profile not found")
 		return
 	}
