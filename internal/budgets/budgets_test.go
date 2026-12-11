@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/redis/go-redis/v9"
 
@@ -447,6 +448,42 @@ func TestObserveRemovesGoneBudgets(t *testing.T) {
 	}
 	if n := testutil.ToFloat64(m.BudgetLimit.WithLabelValues("chat-ui", "2026-10")); n != 1000 {
 		t.Errorf("chat-ui's limit = %v", n)
+	}
+}
+
+// The gauges of a month that is over go with it: an alert on spent / limit must not keep
+// firing for last month, and a late event of that month does not bring its series back.
+func TestObserveRemovesPastMonths(t *testing.T) {
+	ctx := context.Background()
+	mo, _, m := newMonthly(t, &fakeKV{})
+	october := mo.opts.Now()
+	if err := mo.Charge(ctx, "chat-ui", 900, october); err != nil {
+		t.Fatal(err)
+	}
+	mo.observe(ctx)
+	if n := testutil.ToFloat64(m.BudgetSpent.WithLabelValues("chat-ui", "2026-10")); n != 900 {
+		t.Fatalf("october's spent = %v, want 900", n)
+	}
+
+	mo.opts.Now = func() time.Time { return october.AddDate(0, 1, 0) }
+	mo.observe(ctx)
+	// A late event of October: counted there, and not in the gauges.
+	if err := mo.Charge(ctx, "chat-ui", 5, october); err != nil {
+		t.Fatal(err)
+	}
+	for name, vec := range map[string]*prometheus.GaugeVec{"aisa_budget_limit": m.BudgetLimit, "aisa_budget_spent": m.BudgetSpent} {
+		if n := testutil.CollectAndCount(vec); n != 2 {
+			t.Errorf("%s series in november = %d, want 2, one for each budget", name, n)
+		}
+	}
+	if n := testutil.ToFloat64(m.BudgetSpent.WithLabelValues("chat-ui", "2026-11")); n != 0 {
+		t.Errorf("november's spent = %v, want 0", n)
+	}
+	if _, used := mo.Usage(ctx, "chat-ui"); used != 0 {
+		t.Errorf("november's use = %d, want 0", used)
+	}
+	if total, err := mo.counter.Total(ctx, "chat-ui", "2026-10"); err != nil || total != 905 {
+		t.Errorf("october's total = %d, %v, want 905", total, err)
 	}
 }
 

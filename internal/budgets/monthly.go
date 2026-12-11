@@ -111,6 +111,9 @@ type Monthly struct {
 	// observed are the names whose gauges observe set last, so that a budget that is gone
 	// takes its series with it.
 	observed map[string]bool
+	// periods are the months the gauges have series for, so that a month that is over takes
+	// its series with it.
+	periods map[string]bool
 	// counterFailed is when the counter last failed; for a second after it, the persisted
 	// total is used without asking, so a Redis that is down costs one timeout a second, not one
 	// per request.
@@ -147,7 +150,7 @@ func NewMonthly(b *Budgets, c Counter, kv KV, p Pricer, m *metrics.Metrics, log 
 	return &Monthly{
 		budgets: b, counter: c, kv: kv, pricer: p, metrics: m, log: log, opts: opts,
 		persisted: make(map[string]map[string]int64), dirty: make(map[periodKey]bool),
-		observed: make(map[string]bool),
+		observed: make(map[string]bool), periods: make(map[string]bool),
 	}
 }
 
@@ -244,10 +247,18 @@ func (mo *Monthly) Charge(ctx context.Context, consumer string, tokens int64, at
 		mo.log.Warn("cannot charge tokens to the budget", "consumer", consumer, "tokens", tokens, "error", err)
 		return err
 	}
+	// The gauge is of the current month: an event of a month that is over is counted and
+	// persisted there, and does not bring that month's series back.
+	current, _ := mo.Period(now)
 	mo.mu.Lock()
 	mo.dirty[periodKey{consumer, period}] = true
+	if period == current {
+		// Under the lock, with the note of the month: observe then removes what is set here
+		// when the month ends in between.
+		mo.periods[period] = true
+		mo.opts.Spent.WithLabelValues(consumer, period).Set(float64(total))
+	}
 	mo.mu.Unlock()
-	mo.opts.Spent.WithLabelValues(consumer, period).Set(float64(total))
 	return nil
 }
 
@@ -362,8 +373,9 @@ func (mo *Monthly) markDirty(k periodKey) {
 
 // observe sets aisa_budget_limit and aisa_budget_spent for the current month of every consumer
 // with a budget, so the gauges exist before the first charge of the month and after a restart,
-// and removes the series of a budget that is gone, so that an alert on its share does not
-// outlive it.
+// and removes the series of a budget that is gone and of a month that is over, so that an alert
+// on a budget's share does not outlive the budget or the month. The past months are in
+// Prometheus, which scraped them, and their totals in Consul KV.
 func (mo *Monthly) observe(ctx context.Context) {
 	period, _ := mo.Period(mo.opts.Now())
 	current := make(map[string]bool)
@@ -384,10 +396,22 @@ func (mo *Monthly) observe(ctx context.Context) {
 		}
 	}
 	mo.observed = current
+	var over []string
+	for p := range mo.periods {
+		if p != period {
+			over = append(over, p)
+			delete(mo.periods, p)
+		}
+	}
+	mo.periods[period] = true
 	mo.mu.Unlock()
 	for _, name := range gone {
 		mo.opts.Limit.DeletePartialMatch(prometheus.Labels{mo.opts.Label: name})
 		mo.opts.Spent.DeletePartialMatch(prometheus.Labels{mo.opts.Label: name})
+	}
+	for _, p := range over {
+		mo.opts.Limit.DeletePartialMatch(prometheus.Labels{"period": p})
+		mo.opts.Spent.DeletePartialMatch(prometheus.Labels{"period": p})
 	}
 }
 
