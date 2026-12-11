@@ -114,6 +114,9 @@ type Monthly struct {
 	// periods are the months the gauges have series for, so that a month that is over takes
 	// its series with it.
 	periods map[string]bool
+	// period is the latest month setGauges has seen as the current one; only its gauges are
+	// set, so that a month that is over, once its series are removed, does not get them back.
+	period string
 	// counterFailed is when the counter last failed; for a second after it, the persisted
 	// total is used without asking, so a Redis that is down costs one timeout a second, not one
 	// per request.
@@ -247,19 +250,62 @@ func (mo *Monthly) Charge(ctx context.Context, consumer string, tokens int64, at
 		mo.log.Warn("cannot charge tokens to the budget", "consumer", consumer, "tokens", tokens, "error", err)
 		return err
 	}
-	// The gauge is of the current month: an event of a month that is over is counted and
+	mo.markDirty(periodKey{consumer, period})
+	// The gauge is of the current month, as it is once the counter has answered: an event of a
+	// month that is over, or that ended while the counter was counting it, is counted and
 	// persisted there, and does not bring that month's series back.
-	current, _ := mo.Period(now)
+	mo.setGauges(consumer, period, total, nil)
+	return nil
+}
+
+// setGauges sets a name's spent gauge, and its limit gauge when limit is not nil, for period
+// if period is the current month, and reports whether it did. It is the only place that sets
+// the gauges: the month is read from the clock under the lock, the series of the months before
+// it are removed when it changes, and a gauge is set under the same lock, so a month whose
+// series are removed cannot get them back from a charge or an observe that read the clock
+// before the month changed.
+func (mo *Monthly) setGauges(name, period string, spent int64, limit *int64) bool {
 	mo.mu.Lock()
-	mo.dirty[periodKey{consumer, period}] = true
-	if period == current {
-		// Under the lock, with the note of the month: observe then removes what is set here
-		// when the month ends in between.
+	over := mo.advance()
+	set := period == mo.period
+	if set {
 		mo.periods[period] = true
-		mo.opts.Spent.WithLabelValues(consumer, period).Set(float64(total))
+		if limit != nil {
+			mo.opts.Limit.WithLabelValues(name, period).Set(float64(*limit))
+		}
+		mo.opts.Spent.WithLabelValues(name, period).Set(float64(spent))
 	}
 	mo.mu.Unlock()
-	return nil
+	// Outside the lock: no one sets these months again, as they are before mo.period.
+	mo.deletePeriods(over)
+	return set
+}
+
+// advance moves mo.period to the month of the clock when that is later, and returns the months
+// that are over, which it forgets; mo.mu is held. "2006-01" orders as the months do, and a
+// clock that steps back does not take the gauges back to a month that is over.
+func (mo *Monthly) advance() []string {
+	current, _ := mo.Period(mo.opts.Now())
+	if current <= mo.period {
+		return nil
+	}
+	mo.period = current
+	var over []string
+	for p := range mo.periods {
+		if p != current {
+			over = append(over, p)
+			delete(mo.periods, p)
+		}
+	}
+	return over
+}
+
+// deletePeriods removes the gauges' series of the months that are over.
+func (mo *Monthly) deletePeriods(over []string) {
+	for _, p := range over {
+		mo.opts.Limit.DeletePartialMatch(prometheus.Labels{"period": p})
+		mo.opts.Spent.DeletePartialMatch(prometheus.Labels{"period": p})
+	}
 }
 
 // floor is the total last persisted for a consumer's period, 0 when none.
@@ -375,7 +421,8 @@ func (mo *Monthly) markDirty(k periodKey) {
 // with a budget, so the gauges exist before the first charge of the month and after a restart,
 // and removes the series of a budget that is gone and of a month that is over, so that an alert
 // on a budget's share does not outlive the budget or the month. The past months are in
-// Prometheus, which scraped them, and their totals in Consul KV.
+// Prometheus, which scraped them, and their totals in Consul KV. A month that ends while observe
+// reads the totals is not set: setGauges refuses it, and the next observe sets the new one.
 func (mo *Monthly) observe(ctx context.Context) {
 	period, _ := mo.Period(mo.opts.Now())
 	current := make(map[string]bool)
@@ -385,10 +432,12 @@ func (mo *Monthly) observe(ctx context.Context) {
 			continue
 		}
 		current[consumer] = true
-		mo.opts.Limit.WithLabelValues(consumer, period).Set(float64(bud.MonthlyTokens))
-		mo.opts.Spent.WithLabelValues(consumer, period).Set(float64(mo.used(ctx, consumer, period)))
+		limit := bud.MonthlyTokens
+		mo.setGauges(consumer, period, mo.used(ctx, consumer, period), &limit)
 	}
 	mo.mu.Lock()
+	// With no budget to set above, the months that are over still go.
+	over := mo.advance()
 	var gone []string
 	for name := range mo.observed {
 		if !current[name] {
@@ -396,22 +445,11 @@ func (mo *Monthly) observe(ctx context.Context) {
 		}
 	}
 	mo.observed = current
-	var over []string
-	for p := range mo.periods {
-		if p != period {
-			over = append(over, p)
-			delete(mo.periods, p)
-		}
-	}
-	mo.periods[period] = true
 	mo.mu.Unlock()
+	mo.deletePeriods(over)
 	for _, name := range gone {
 		mo.opts.Limit.DeletePartialMatch(prometheus.Labels{mo.opts.Label: name})
 		mo.opts.Spent.DeletePartialMatch(prometheus.Labels{mo.opts.Label: name})
-	}
-	for _, p := range over {
-		mo.opts.Limit.DeletePartialMatch(prometheus.Labels{"period": p})
-		mo.opts.Spent.DeletePartialMatch(prometheus.Labels{"period": p})
 	}
 }
 
