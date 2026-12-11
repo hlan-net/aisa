@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	dto "github.com/prometheus/client_model/go"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/hlan-net/aisa/internal/consul"
@@ -447,6 +449,174 @@ func TestObserveRemovesGoneBudgets(t *testing.T) {
 	}
 	if n := testutil.ToFloat64(m.BudgetLimit.WithLabelValues("chat-ui", "2026-10")); n != 1000 {
 		t.Errorf("chat-ui's limit = %v", n)
+	}
+}
+
+// The gauges of a month that is over go with it: an alert on spent / limit must not keep
+// firing for last month, and a late event of that month does not bring its series back.
+func TestObserveRemovesPastMonths(t *testing.T) {
+	ctx := context.Background()
+	mo, _, m := newMonthly(t, &fakeKV{})
+	october := mo.opts.Now()
+	if err := mo.Charge(ctx, "chat-ui", 900, october); err != nil {
+		t.Fatal(err)
+	}
+	mo.observe(ctx)
+	if n := testutil.ToFloat64(m.BudgetSpent.WithLabelValues("chat-ui", "2026-10")); n != 900 {
+		t.Fatalf("october's spent = %v, want 900", n)
+	}
+
+	mo.opts.Now = func() time.Time { return october.AddDate(0, 1, 0) }
+	mo.observe(ctx)
+	// A late event of October: counted there, and not in the gauges.
+	if err := mo.Charge(ctx, "chat-ui", 5, october); err != nil {
+		t.Fatal(err)
+	}
+	for name, vec := range map[string]*prometheus.GaugeVec{"aisa_budget_limit": m.BudgetLimit, "aisa_budget_spent": m.BudgetSpent} {
+		if n := testutil.CollectAndCount(vec); n != 2 {
+			t.Errorf("%s series in november = %d, want 2, one for each budget", name, n)
+		}
+	}
+	if n := testutil.ToFloat64(m.BudgetSpent.WithLabelValues("chat-ui", "2026-11")); n != 0 {
+		t.Errorf("november's spent = %v, want 0", n)
+	}
+	if _, used := mo.Usage(ctx, "chat-ui"); used != 0 {
+		t.Errorf("november's use = %d, want 0", used)
+	}
+	if total, err := mo.counter.Total(ctx, "chat-ui", "2026-10"); err != nil || total != 905 {
+		t.Errorf("october's total = %d, %v, want 905", total, err)
+	}
+}
+
+// hookCounter is a Counter that runs a hook once after the first Add or Total it passes on,
+// so a test can move the clock and act at the point where a charge or an observe waits for
+// Redis.
+type hookCounter struct {
+	Counter
+	afterAdd, afterTotal func()
+}
+
+func (h *hookCounter) Add(ctx context.Context, consumer, period string, tokens, floor int64, end time.Time) (int64, error) {
+	total, err := h.Counter.Add(ctx, consumer, period, tokens, floor, end)
+	if f := h.afterAdd; f != nil {
+		h.afterAdd = nil
+		f()
+	}
+	return total, err
+}
+
+func (h *hookCounter) Total(ctx context.Context, consumer, period string) (int64, error) {
+	total, err := h.Counter.Total(ctx, consumer, period)
+	if f := h.afterTotal; f != nil {
+		h.afterTotal = nil
+		f()
+	}
+	return total, err
+}
+
+// periodSeries counts the series of a period in the gauges.
+func periodSeries(t *testing.T, period string, vecs ...*prometheus.GaugeVec) int {
+	t.Helper()
+	n := 0
+	for _, vec := range vecs {
+		ch := make(chan prometheus.Metric, 16)
+		go func() { vec.Collect(ch); close(ch) }()
+		for m := range ch {
+			var out dto.Metric
+			if err := m.Write(&out); err != nil {
+				t.Fatal(err)
+			}
+			for _, l := range out.GetLabel() {
+				if l.GetName() == "period" && l.GetValue() == period {
+					n++
+				}
+			}
+		}
+	}
+	return n
+}
+
+// A charge of October whose counter answers after the month has ended, and after observe has
+// removed October's series, is counted and persisted in October without bringing them back.
+func TestChargeAcrossMonthEnd(t *testing.T) {
+	ctx := context.Background()
+	kv := &fakeKV{}
+	mo, _, m := newMonthly(t, kv)
+	october := mo.opts.Now()
+	clock := october
+	mo.opts.Now = func() time.Time { return clock }
+	hc := &hookCounter{Counter: mo.counter}
+	mo.counter = hc
+	if err := mo.Charge(ctx, "chat-ui", 900, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	mo.observe(ctx)
+	if n := periodSeries(t, "2026-10", m.BudgetLimit, m.BudgetSpent); n != 4 {
+		t.Fatalf("october series = %d, want 4", n)
+	}
+
+	// The charge reads the clock in October; while Redis counts it, November starts and observe
+	// runs.
+	hc.afterAdd = func() {
+		clock = october.AddDate(0, 1, 0)
+		mo.observe(ctx)
+	}
+	if err := mo.Charge(ctx, "chat-ui", 5, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if n := periodSeries(t, "2026-10", m.BudgetLimit, m.BudgetSpent); n != 0 {
+		t.Errorf("october series after the late charge = %d, want 0", n)
+	}
+	if n := periodSeries(t, "2026-11", m.BudgetLimit, m.BudgetSpent); n != 4 {
+		t.Errorf("november series = %d, want 4", n)
+	}
+	if total, err := mo.counter.Total(ctx, "chat-ui", "2026-10"); err != nil || total != 905 {
+		t.Errorf("october's total = %d, %v, want 905", total, err)
+	}
+	mo.persist(ctx)
+	if n := kv.tokens(t, "aisa/state/chat-ui/2026-10"); n != 905 {
+		t.Errorf("october's persisted total = %d, want 905", n)
+	}
+}
+
+// An observe that reads the clock in October and the totals after November has started, and
+// after a charge of November has set its series, sets nothing of October and leaves November's
+// series in place.
+func TestObserveAcrossMonthEnd(t *testing.T) {
+	ctx := context.Background()
+	mo, _, m := newMonthly(t, &fakeKV{})
+	october := mo.opts.Now()
+	november := october.AddDate(0, 1, 0)
+	clock := october
+	mo.opts.Now = func() time.Time { return clock }
+	hc := &hookCounter{Counter: mo.counter}
+	mo.counter = hc
+	mo.observe(ctx)
+	if n := periodSeries(t, "2026-10", m.BudgetLimit, m.BudgetSpent); n != 4 {
+		t.Fatalf("october series = %d, want 4", n)
+	}
+
+	hc.afterTotal = func() {
+		clock = november
+		if err := mo.Charge(ctx, "chat-ui", 7, november); err != nil {
+			t.Error(err)
+		}
+	}
+	mo.observe(ctx)
+	if n := periodSeries(t, "2026-10", m.BudgetLimit, m.BudgetSpent); n != 0 {
+		t.Errorf("october series after the observe = %d, want 0", n)
+	}
+	if n := testutil.ToFloat64(m.BudgetSpent.WithLabelValues("chat-ui", "2026-11")); n != 7 {
+		t.Errorf("november's spent = %v, want 7", n)
+	}
+
+	// The next observe sets November for every budget.
+	mo.observe(ctx)
+	if n := periodSeries(t, "2026-11", m.BudgetLimit, m.BudgetSpent); n != 4 {
+		t.Errorf("november series after the next observe = %d, want 4", n)
+	}
+	if n := testutil.ToFloat64(m.BudgetSpent.WithLabelValues("chat-ui", "2026-11")); n != 7 {
+		t.Errorf("november's spent after the next observe = %v, want 7", n)
 	}
 }
 

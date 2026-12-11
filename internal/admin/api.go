@@ -14,7 +14,9 @@ import (
 
 	"github.com/hlan-net/aisa/internal/apikey"
 	"github.com/hlan-net/aisa/internal/consul"
+	"github.com/hlan-net/aisa/internal/consumers"
 	"github.com/hlan-net/aisa/internal/metrics"
+	"github.com/hlan-net/aisa/internal/quotas"
 	"github.com/hlan-net/aisa/internal/server"
 	"github.com/hlan-net/aisa/internal/vault"
 	"github.com/hlan-net/aisa/internal/version"
@@ -45,6 +47,10 @@ type OverviewResponse struct {
 	Ready   bool              `json:"ready"`
 	Checks  map[string]string `json:"checks"`
 	Counts  OverviewCounts    `json:"counts"`
+	// Unread names what could not be read from Consul or Vault for the counts: "consumers"
+	// (the keys with them), "quotas", "backends" (the models with them). Their counts are zero
+	// because they are not known, not because there are none.
+	Unread []string `json:"unread,omitempty"`
 	// MetricsAddr is the listen address of /metrics when it is apart from the address the
 	// admin interface is on, and empty when /metrics is served on that address too.
 	MetricsAddr string `json:"metrics_addr"`
@@ -81,9 +87,19 @@ func (h *Handler) overview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Count consumers
-	consumers, _ := h.fetchConsumers(ctx)
-	quotas, _ := h.fetchQuotas(ctx)
-	backends, _ := h.fetchBackends(ctx)
+	var unread []string
+	failed := func(what string, err error) {
+		if err != nil {
+			h.log.Warn("overview could not count", "what", what, "error", err)
+			unread = append(unread, what)
+		}
+	}
+	consumers, err := h.fetchConsumers(ctx)
+	failed("consumers", err)
+	profiles, err := h.fetchQuotas(ctx)
+	failed("quotas", err)
+	backends, err := h.fetchBackends(ctx)
+	failed("backends", err)
 
 	// Count unique models
 	modelSet := make(map[string]bool)
@@ -113,10 +129,11 @@ func (h *Handler) overview(w http.ResponseWriter, r *http.Request) {
 		Counts: OverviewCounts{
 			Consumers: len(consumers),
 			Keys:      keyCount,
-			Quotas:    len(quotas),
+			Quotas:    len(profiles),
 			Backends:  len(backends),
 			Models:    len(modelSet),
 		},
+		Unread:      unread,
 		MetricsAddr: h.opts.MetricsAddr,
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -153,9 +170,15 @@ func parseConsumerItem(p consul.Pair, prefix string, vaultKeys map[string]bool) 
 		Secret       string `json:"secret"`
 		DefaultModel string `json:"default_model"`
 	}
+	// The status is aisa's own reading of the declaration: one it refuses, whose keys it answers
+	// 503, is invalid here too. What can be read of such a declaration is still shown.
 	status := "ready"
-	if err := json.Unmarshal(p.Value, &decl); err != nil {
+	if parsed, err := consumers.ParseDeclaration(p.Value); err != nil || name == metrics.ConsumerUnknown {
 		status = "invalid"
+		_ = json.Unmarshal(p.Value, &decl)
+	} else {
+		decl.QuotaProfile, decl.Namespace, decl.Secret, decl.DefaultModel =
+			parsed.QuotaProfile, parsed.Namespace, parsed.Secret, parsed.DefaultModel
 	}
 	hasKey := vaultKeys[name]
 	if !hasKey && status == "ready" {
@@ -247,8 +270,21 @@ type CreateConsumerResponse struct {
 	Message      string `json:"message,omitempty"`
 }
 
+// trimmed returns the request without the white space around its values, so that what is
+// validated, what is stored and what is answered are the same.
+func (req CreateConsumerRequest) trimmed() CreateConsumerRequest {
+	req.Name = strings.TrimSpace(req.Name)
+	req.QuotaProfile = strings.TrimSpace(req.QuotaProfile)
+	req.Namespace = strings.TrimSpace(req.Namespace)
+	req.Secret = strings.TrimSpace(req.Secret)
+	req.DefaultModel = strings.TrimSpace(req.DefaultModel)
+	req.CustomKey = strings.TrimSpace(req.CustomKey)
+	return req
+}
+
+// validateCreateConsumer checks a request that trimmed has been through.
 func validateCreateConsumer(req CreateConsumerRequest) error {
-	name := strings.TrimSpace(req.Name)
+	name := req.Name
 	if name == "" {
 		return errors.New(errConsumerNameRequired)
 	}
@@ -261,7 +297,7 @@ func validateCreateConsumer(req CreateConsumerRequest) error {
 	if req.Namespace != "" && (req.GenerateKey || req.CustomKey != "") {
 		return errors.New("keys for Kubernetes-managed consumers (with namespace/secret) are managed by Kubernetes Secrets; manual key issuance is not permitted")
 	}
-	if req.CustomKey != "" && len(strings.TrimSpace(req.CustomKey)) < apikey.MinCustomKeyLength {
+	if req.CustomKey != "" && len(req.CustomKey) < apikey.MinCustomKeyLength {
 		return apikey.ErrKeyTooShort
 	}
 	return nil
@@ -270,14 +306,14 @@ func validateCreateConsumer(req CreateConsumerRequest) error {
 func encodeConsumerDeclaration(req CreateConsumerRequest) ([]byte, error) {
 	decl := map[string]string{}
 	if req.QuotaProfile != "" {
-		decl["quota_profile"] = strings.TrimSpace(req.QuotaProfile)
+		decl["quota_profile"] = req.QuotaProfile
 	}
 	if req.Namespace != "" && req.Secret != "" {
-		decl["namespace"] = strings.TrimSpace(req.Namespace)
-		decl["secret"] = strings.TrimSpace(req.Secret)
+		decl["namespace"] = req.Namespace
+		decl["secret"] = req.Secret
 	}
-	if dm := strings.TrimSpace(req.DefaultModel); dm != "" {
-		decl["default_model"] = dm
+	if req.DefaultModel != "" {
+		decl["default_model"] = req.DefaultModel
 	}
 	return json.Marshal(decl)
 }
@@ -291,8 +327,7 @@ func resolveConsumerKey(req CreateConsumerRequest) (plaintext, keyHash string, e
 		return plaintext, apikey.Hash(plaintext), nil
 	}
 	if req.CustomKey != "" {
-		plaintext = strings.TrimSpace(req.CustomKey)
-		return plaintext, apikey.Hash(plaintext), nil
+		return req.CustomKey, apikey.Hash(req.CustomKey), nil
 	}
 	return "", "", nil
 }
@@ -306,7 +341,14 @@ func (h *Handler) writeConsumerKey(ctx context.Context, name, keyHash string) er
 	if err != nil && !errors.Is(err, vault.ErrNotFound) {
 		return fmt.Errorf("vault read version: %w", err)
 	}
-	data := make(map[string]any)
+	return h.vault.Write(ctx, h.opts.VaultMount, vaultPath, withKeyHash(existing, keyHash), version)
+}
+
+// withKeyHash returns a consumer's secret with keyHash as its only key. The fields aisa does
+// not know are kept. Those of a key that aisa issued into a Kubernetes Secret, its age and the
+// keys in their grace period, describe the key that is replaced and go with it.
+func withKeyHash(existing map[string]any, keyHash string) map[string]any {
+	data := make(map[string]any, len(existing)+1)
 	for k, v := range existing {
 		data[k] = v
 	}
@@ -314,9 +356,12 @@ func (h *Handler) writeConsumerKey(ctx context.Context, name, keyHash string) er
 	delete(data, "issued_at")
 	delete(data, "superseded_sha256")
 	delete(data, "unwritten_sha256")
-	return h.vault.Write(ctx, h.opts.VaultMount, vaultPath, data, version)
+	return data
 }
 
+// checkKeyHashUnique returns the name of another consumer that already has keyHash, or "" when
+// none has. It fails when a consumer's secret cannot be read: aisa refuses a key that two
+// consumers share, so a custom key is not stored on a check that could not be made.
 func (h *Handler) checkKeyHashUnique(ctx context.Context, keyHash, excludeConsumer string) (string, error) {
 	if h.vault == nil || keyHash == "" {
 		return "", nil
@@ -335,8 +380,13 @@ func (h *Handler) checkKeyHashUnique(ctx context.Context, keyHash, excludeConsum
 			continue
 		}
 		data, err := h.vault.Read(ctx, h.opts.VaultMount, h.opts.VaultPrefix+pathConsumers+otherName)
-		if err != nil {
+		if errors.Is(err, vault.ErrNotFound) {
+			// Listed and gone since, or deleted: it holds no key.
 			continue
+		}
+		if err != nil {
+			// A consumer that cannot be read may hold this key: the check does not pass on it.
+			return "", fmt.Errorf("read vault consumer %q: %w", otherName, err)
 		}
 		for _, hsh := range apikey.SplitHashes(fmt.Sprint(data["key_sha256"])) {
 			if hsh == keyHash {
@@ -350,15 +400,16 @@ func (h *Handler) checkKeyHashUnique(ctx context.Context, keyHash, excludeConsum
 func (h *Handler) createConsumer(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var req CreateConsumerRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeBody(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return
 	}
+	req = req.trimmed()
 	if err := validateCreateConsumer(req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	name := strings.TrimSpace(req.Name)
+	name := req.Name
 
 	plaintext, keyHash, err := resolveConsumerKey(req)
 	if err != nil {
@@ -416,7 +467,7 @@ func (h *Handler) createConsumer(w http.ResponseWriter, r *http.Request) {
 			QuotaProfile: req.QuotaProfile,
 			Namespace:    req.Namespace,
 			Secret:       req.Secret,
-			DefaultModel: strings.TrimSpace(req.DefaultModel),
+			DefaultModel: req.DefaultModel,
 			HasKey:       hasKey,
 			Status:       "ready",
 		},
@@ -430,25 +481,20 @@ func (h *Handler) createConsumer(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) deleteConsumer(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	name := strings.TrimSpace(r.PathValue("name"))
-	if name == "" {
-		writeError(w, http.StatusBadRequest, errConsumerNameRequired)
-		return
-	}
-	if !isValidName(name) {
-		writeError(w, http.StatusBadRequest, errInvalidConsumerName)
+	name, ok := consumerName(w, r)
+	if !ok {
 		return
 	}
 
 	// Check consumer existence in Consul
 	consulKey := h.opts.ConsulPrefix + pathConsumers + name
-	pairs, _, err := h.consul.List(ctx, consulKey, 0, 0)
+	declared, err := h.lookup(ctx, consulKey)
 	if err != nil {
 		h.log.Error("consul list consumer failed", "consumer", name, "error", err)
 		writeError(w, http.StatusInternalServerError, errConsulListPrefix+err.Error())
 		return
 	}
-	if findExactKVPair(pairs, consulKey) == nil {
+	if declared == nil {
 		writeError(w, http.StatusNotFound, "consumer not found")
 		return
 	}
@@ -475,13 +521,8 @@ func (h *Handler) deleteConsumer(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) rotateConsumerKey(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	name := strings.TrimSpace(r.PathValue("name"))
-	if name == "" {
-		writeError(w, http.StatusBadRequest, errConsumerNameRequired)
-		return
-	}
-	if !isValidName(name) {
-		writeError(w, http.StatusBadRequest, errInvalidConsumerName)
+	name, ok := consumerName(w, r)
+	if !ok {
 		return
 	}
 	if h.vault == nil {
@@ -491,13 +532,12 @@ func (h *Handler) rotateConsumerKey(w http.ResponseWriter, r *http.Request) {
 
 	// Check declaration in Consul: refuse for Kubernetes-managed consumers
 	consulKey := h.opts.ConsulPrefix + pathConsumers + name
-	pairs, _, err := h.consul.List(ctx, consulKey, 0, 0)
+	pair, err := h.lookup(ctx, consulKey)
 	if err != nil {
 		h.log.Error("consul list consumer failed", "consumer", name, "error", err)
 		writeError(w, http.StatusInternalServerError, errConsulListPrefix+err.Error())
 		return
 	}
-	pair := findExactKVPair(pairs, consulKey)
 	if pair == nil {
 		writeError(w, http.StatusNotFound, "consumer not found")
 		return
@@ -514,10 +554,7 @@ func (h *Handler) rotateConsumerKey(w http.ResponseWriter, r *http.Request) {
 	// Read existing Vault record with check-and-set version
 	vaultPath := h.opts.VaultPrefix + pathConsumers + name
 	data, version, err := h.vault.ReadVersion(ctx, h.opts.VaultMount, vaultPath)
-	if errors.Is(err, vault.ErrNotFound) {
-		version = 0
-		data = map[string]any{}
-	} else if err != nil {
+	if err != nil && !errors.Is(err, vault.ErrNotFound) {
 		h.log.Error("vault read version failed", "consumer", name, "error", err)
 		writeError(w, http.StatusInternalServerError, "vault read version: "+err.Error())
 		return
@@ -532,16 +569,7 @@ func (h *Handler) rotateConsumerKey(w http.ResponseWriter, r *http.Request) {
 
 	// Standalone consumers have no Kubernetes Secret reconciler to clean grace periods.
 	// Replace key_sha256 immediately while preserving all unknown fields.
-	newData := make(map[string]any)
-	for k, v := range data {
-		newData[k] = v
-	}
-	newData["key_sha256"] = newHash
-	delete(newData, "issued_at")
-	delete(newData, "superseded_sha256")
-	delete(newData, "unwritten_sha256")
-
-	if err := h.vault.Write(ctx, h.opts.VaultMount, vaultPath, newData, version); err != nil {
+	if err := h.vault.Write(ctx, h.opts.VaultMount, vaultPath, withKeyHash(data, newHash), version); err != nil {
 		if errors.Is(err, vault.ErrConflict) {
 			writeError(w, http.StatusConflict, "vault check-and-set conflict")
 			return
@@ -578,18 +606,17 @@ func (h *Handler) fetchQuotas(ctx context.Context) ([]QuotaItem, error) {
 		if name == "" || strings.HasSuffix(name, "/") {
 			continue
 		}
-		var q struct {
-			TokensPerHour int64  `json:"tokens_per_hour"`
-			DefaultModel  string `json:"default_model"`
-		}
-		if err := json.Unmarshal(p.Value, &q); err != nil {
+		// As aisa's loader reads it: a profile it refuses, without tokens_per_hour or with a
+		// negative one, is answered 503 for its consumers and is invalid here too.
+		q, err := quotas.ParseProfile(p.Value)
+		if err != nil {
 			items = append(items, QuotaItem{Name: name, Status: "invalid"})
 			continue
 		}
 		items = append(items, QuotaItem{
 			Name:          name,
 			TokensPerHour: q.TokensPerHour,
-			DefaultModel:  strings.TrimSpace(q.DefaultModel),
+			DefaultModel:  q.DefaultModel,
 			Status:        "ready",
 		})
 	}
@@ -610,7 +637,7 @@ func (h *Handler) listQuotas(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) createQuota(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var req QuotaItem
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeBody(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return
 	}
@@ -665,13 +692,13 @@ func (h *Handler) deleteQuota(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := h.opts.ConsulPrefix + pathQuotas + name
-	pairs, _, err := h.consul.List(ctx, key, 0, 0)
+	profile, err := h.lookup(ctx, key)
 	if err != nil {
 		h.log.Error("consul list quota failed", "profile", name, "error", err)
 		writeError(w, http.StatusInternalServerError, errConsulListPrefix+err.Error())
 		return
 	}
-	if findExactKVPair(pairs, key) == nil {
+	if profile == nil {
 		writeError(w, http.StatusNotFound, "quota profile not found")
 		return
 	}
@@ -683,7 +710,7 @@ func (h *Handler) deleteQuota(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "name": name})
 }
 
-// BackendItem is a registered instance of aisa-backend in Consul.
+// BackendItem is a registered instance of the backends' service in Consul.
 type BackendItem struct {
 	ID         string   `json:"id"`
 	Service    string   `json:"service"`
@@ -730,7 +757,7 @@ func parseBackendModels(meta map[string]string) []string {
 }
 
 func (h *Handler) fetchBackends(ctx context.Context) ([]BackendItem, error) {
-	instances, err := h.consul.Health(ctx, "aisa-backend")
+	instances, err := h.consul.Health(ctx, h.opts.Service)
 	if err != nil {
 		return nil, fmt.Errorf("consul health: %w", err)
 	}

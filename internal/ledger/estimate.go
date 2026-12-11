@@ -32,9 +32,17 @@ type Estimator struct {
 	capacity     int
 	// byPair and order are an LRU of the (consumer, model) pairs: the front of order was
 	// observed last, and the back gives way when the table is full.
-	byPair  map[pair]*list.Element
-	order   *list.List
-	byModel map[string]*average
+	byPair map[pair]*list.Element
+	order  *list.List
+	// byModel has the models of the pairs in byPair and no others, so that it is bounded with
+	// them: a model goes when its last pair gives way.
+	byModel map[string]*modelEntry
+}
+
+// modelEntry is a model's average across consumers and the number of its pairs in the LRU.
+type modelEntry struct {
+	avg   average
+	pairs int
 }
 
 type pair struct{ consumer, model string }
@@ -65,7 +73,7 @@ func NewEstimator(defaultTokens int64) *Estimator {
 		capacity:     estimatorCapacity,
 		byPair:       map[pair]*list.Element{},
 		order:        list.New(),
-		byModel:      map[string]*average{},
+		byModel:      map[string]*modelEntry{},
 	}
 }
 
@@ -82,21 +90,33 @@ func (e *Estimator) Observe(consumer, model string, tokens int64) {
 		e.order.MoveToFront(el)
 	} else {
 		if e.order.Len() >= e.capacity {
-			// The pair observed longest ago gives way; its samples still count for the model.
-			back := e.order.Back()
-			delete(e.byPair, back.Value.(*pairEntry).key)
-			e.order.Remove(back)
+			e.evictOldest()
 		}
 		el = e.order.PushFront(&pairEntry{key: k})
 		e.byPair[k] = el
+		m, ok := e.byModel[model]
+		if !ok {
+			m = &modelEntry{}
+			e.byModel[model] = m
+		}
+		m.pairs++
 	}
 	el.Value.(*pairEntry).avg.add(tokens)
-	m, ok := e.byModel[model]
-	if !ok {
-		m = &average{}
-		e.byModel[model] = m
+	e.byModel[model].avg.add(tokens)
+}
+
+// evictOldest drops the pair observed longest ago. Its samples still count for its model while
+// another pair of that model is remembered; the model's average goes with its last pair.
+func (e *Estimator) evictOldest() {
+	back := e.order.Back()
+	old := back.Value.(*pairEntry).key
+	delete(e.byPair, old)
+	e.order.Remove(back)
+	if m := e.byModel[old.model]; m != nil {
+		if m.pairs--; m.pairs <= 0 {
+			delete(e.byModel, old.model)
+		}
 	}
-	m.add(tokens)
 }
 
 // Estimate returns the tokens to charge for a request of consumer and model whose usage is
@@ -108,8 +128,8 @@ func (e *Estimator) Estimate(consumer, model string) (int64, string) {
 	if el, ok := e.byPair[pair{consumer, model}]; ok {
 		return round(el.Value.(*pairEntry).avg.mean), estimateFromConsumer
 	}
-	if a, ok := e.byModel[model]; ok {
-		return round(a.mean), estimateFromModel
+	if m, ok := e.byModel[model]; ok {
+		return round(m.avg.mean), estimateFromModel
 	}
 	if e.defaultValue > 0 {
 		return e.defaultValue, estimateFromDefault

@@ -110,12 +110,14 @@ async function loadOverview() {
       statusText.textContent = 'Degraded';
     }
 
-    // Counts
-    document.getElementById('stat-consumers').textContent = data.counts.consumers;
-    document.getElementById('stat-keys').textContent = data.counts.keys;
-    document.getElementById('stat-quotas').textContent = data.counts.quotas;
-    document.getElementById('stat-backends').textContent = data.counts.backends;
-    document.getElementById('stat-models').textContent = data.counts.models;
+    // Counts: one that could not be read is not known, which is not zero.
+    const unread = data.unread || [];
+    const count = (source, n) => (unread.includes(source) ? '?' : n);
+    document.getElementById('stat-consumers').textContent = count('consumers', data.counts.consumers);
+    document.getElementById('stat-keys').textContent = count('consumers', data.counts.keys);
+    document.getElementById('stat-quotas').textContent = count('quotas', data.counts.quotas);
+    document.getElementById('stat-backends').textContent = count('backends', data.counts.backends);
+    document.getElementById('stat-models').textContent = count('backends', data.counts.models);
 
     // /metrics is on this address only when aisa has no metrics address of its own.
     const metricsApart = Boolean(data.metrics_addr);

@@ -63,17 +63,26 @@ Three contracts connect aisa to its proxy: a **decision API** (forward-auth patt
 | [client-integration.md](docs/features/client-integration.md) | Client application integration guide for Kubernetes without breaking direct provider access |
 | **Process** | |
 | [SPIKES.md](docs/process/SPIKES.md) | Unknowns to verify before implementation |
-| [USER_STORIES.md](docs/process/USER_STORIES.md) | Who aisa is built for (US-1 to US-3), with acceptance criteria and gaps |
+| [USER_STORIES.md](docs/process/USER_STORIES.md) | Who aisa is built for (US-1 to US-4), with acceptance criteria and gaps |
 
 ## Running aisa
 
+aisa needs a Vault and a Consul to start. The dev stack has both, and runs aisa itself on port 8084; to run the one in the working tree against it:
+
 ```bash
-go run ./cmd/aisa                 # or: docker build -t aisa:local . && docker run -p 8080:8080 aisa:local
+docker compose -f dev/compose.yaml up -d --build --wait
+VAULT_ADDR=http://127.0.0.1:8200 VAULT_TOKEN=dev-root CONSUL_HTTP_ADDR=127.0.0.1:8500 \
+  AISA_REDIS_ADDR=127.0.0.1:6379 go run ./cmd/aisa
 curl localhost:8080/healthz
 ```
 
+The variables that are most often set are below; the comment at the top of [cmd/aisa/main.go](cmd/aisa/main.go) lists all of them, and the chart in `deploy/helm/aisa/` sets them from its values.
+
 | Variable | Meaning | Default |
 |---|---|---|
+| `VAULT_ADDR` | Vault's address, required: the hashes of the consumers' keys are there | |
+| `CONSUL_HTTP_ADDR` | Consul's address, required: the consumers are declared there | |
+| `AISA_REDIS_ADDR` | Redis `host:port` for the counters; without it token quotas and budgets are off | |
 | `AISA_ADDR` | Address to listen on | `:8080` |
 | `AISA_ADMIN_ENABLED` | Enable administration Web UI and API at `/admin` | `false` |
 | `AISA_LOG_LEVEL` | `debug`, `info`, `warn` or `error`; logs are JSON lines on stdout | `info` |
@@ -85,7 +94,7 @@ curl localhost:8080/healthz
 | `GET /readyz` | 200 when every dependency can be used, else 503 with the names of those that failed (readiness) |
 | `GET /metrics` | The `aisa_*` metrics of [PROXY_CONTRACT.md](docs/concepts/PROXY_CONTRACT.md#4-metrics-output-of-aisa), in the Prometheus format |
 | `GET /admin/` | Embedded administration Web dashboard |
-| `/admin/api/*` | Administration REST API for consumers, quotas, backends, and models |
+| `/admin/api/*` | Administration REST API for consumers, quotas, budgets, backends, and models |
 
 ## Development
 
