@@ -47,6 +47,10 @@ type OverviewResponse struct {
 	Ready   bool              `json:"ready"`
 	Checks  map[string]string `json:"checks"`
 	Counts  OverviewCounts    `json:"counts"`
+	// Unread names what could not be read from Consul or Vault for the counts: "consumers"
+	// (the keys with them), "quotas", "backends" (the models with them). Their counts are zero
+	// because they are not known, not because there are none.
+	Unread []string `json:"unread,omitempty"`
 	// MetricsAddr is the listen address of /metrics when it is apart from the address the
 	// admin interface is on, and empty when /metrics is served on that address too.
 	MetricsAddr string `json:"metrics_addr"`
@@ -83,9 +87,19 @@ func (h *Handler) overview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Count consumers
-	consumers, _ := h.fetchConsumers(ctx)
-	profiles, _ := h.fetchQuotas(ctx)
-	backends, _ := h.fetchBackends(ctx)
+	var unread []string
+	failed := func(what string, err error) {
+		if err != nil {
+			h.log.Warn("overview could not count", "what", what, "error", err)
+			unread = append(unread, what)
+		}
+	}
+	consumers, err := h.fetchConsumers(ctx)
+	failed("consumers", err)
+	profiles, err := h.fetchQuotas(ctx)
+	failed("quotas", err)
+	backends, err := h.fetchBackends(ctx)
+	failed("backends", err)
 
 	// Count unique models
 	modelSet := make(map[string]bool)
@@ -119,6 +133,7 @@ func (h *Handler) overview(w http.ResponseWriter, r *http.Request) {
 			Backends:  len(backends),
 			Models:    len(modelSet),
 		},
+		Unread:      unread,
 		MetricsAddr: h.opts.MetricsAddr,
 	}
 	writeJSON(w, http.StatusOK, resp)

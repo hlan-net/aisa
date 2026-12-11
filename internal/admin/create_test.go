@@ -164,6 +164,36 @@ func TestCreateConsumerTrimsValues(t *testing.T) {
 	}
 }
 
+// A count the overview could not read is named as unread: its zero does not say there are none.
+func TestOverviewNamesWhatItCouldNotRead(t *testing.T) {
+	h, mc, mv := setupTestHandler()
+	mc.pairs["aisa/quotas/standard"] = []byte(`{"tokens_per_hour":1000}`)
+	mv.listErr = fmt.Errorf("vault: 503")
+
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/admin/api/overview", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d, want 200: %s", w.Code, w.Body)
+	}
+	var resp OverviewResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if fmt.Sprint(resp.Unread) != "[consumers]" {
+		t.Errorf("unread = %v, want [consumers]", resp.Unread)
+	}
+	if resp.Counts.Quotas != 1 {
+		t.Errorf("quotas = %d, want 1: what can be read is still counted", resp.Counts.Quotas)
+	}
+
+	mv.listErr = nil
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/admin/api/overview", nil))
+	if strings.Contains(w.Body.String(), "unread") {
+		t.Errorf("overview names something unread when all was read: %s", w.Body)
+	}
+}
+
 // unreadableVault is a Vault whose secrets are listed and cannot be read.
 type unreadableVault struct {
 	*mockVault
