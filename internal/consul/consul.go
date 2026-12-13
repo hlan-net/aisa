@@ -209,7 +209,7 @@ func (c *Client) Health(ctx context.Context, service string) ([]Instance, error)
 		return nil, err
 	}
 	if token != "" {
-		req.Header.Set("X-Consul-Token", token)
+		req.Header.Set(headerConsulToken, token)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
@@ -298,90 +298,63 @@ func escapePath(path string) string {
 
 // Put writes a key and its value in Consul KV.
 func (c *Client) Put(ctx context.Context, key string, value []byte) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, c.addr+kvPrefix+escapePath(key), bytes.NewReader(value))
-	if err != nil {
-		return fmt.Errorf("consul request %s: %w", key, err)
-	}
-	token, err := c.currentToken()
-	if err != nil {
-		return err
-	}
-	if token != "" {
-		req.Header.Set(headerConsulToken, token)
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return fmt.Errorf("consul PUT kv/%s: %w", key, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("consul PUT kv/%s: %w", key, &StatusError{Code: resp.StatusCode, Body: strings.TrimSpace(string(data))})
-	}
-	return nil
+	_, err := c.write(ctx, http.MethodPut, key, "", value)
+	return err
 }
 
 // Delete removes a key or prefix from Consul KV.
 func (c *Client) Delete(ctx context.Context, key string, recurse bool) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	u := c.addr + kvPrefix + escapePath(key)
+	query := ""
 	if recurse {
-		u += "?recurse=true"
+		query = "?recurse=true"
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, u, nil)
-	if err != nil {
-		return fmt.Errorf("consul request %s: %w", key, err)
-	}
-	token, err := c.currentToken()
-	if err != nil {
-		return err
-	}
-	if token != "" {
-		req.Header.Set(headerConsulToken, token)
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return fmt.Errorf("consul DELETE kv/%s: %w", key, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("consul DELETE kv/%s: %w", key, &StatusError{Code: resp.StatusCode, Body: strings.TrimSpace(string(data))})
-	}
-	return nil
+	_, err := c.write(ctx, http.MethodDelete, key, query, nil)
+	return err
 }
 
 // PutCAS writes a key and its value in Consul KV if the current ModifyIndex matches cas.
 // With cas = 0, it creates the key only if it does not already exist.
 func (c *Client) PutCAS(ctx context.Context, key string, value []byte, cas uint64) error {
+	answer, err := c.write(ctx, http.MethodPut, key, "?cas="+strconv.FormatUint(cas, 10), value)
+	if err != nil {
+		return err
+	}
+	if answer != "true" {
+		return fmt.Errorf("consul PUT kv/%s: %w", key, ErrConflict)
+	}
+	return nil
+}
+
+// write sends a PUT or a DELETE of a key in Consul KV, with query (empty, or from its question
+// mark on) and the value, when there is one. It returns the start of Consul's answer, which is
+// true or false, and an error unless the status is 200.
+func (c *Client) write(ctx context.Context, method, key, query string, value []byte) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	u := c.addr + kvPrefix + escapePath(key) + "?cas=" + strconv.FormatUint(cas, 10)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, u, bytes.NewReader(value))
+	var body io.Reader
+	if value != nil {
+		body = bytes.NewReader(value)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.addr+kvPrefix+escapePath(key)+query, body)
 	if err != nil {
-		return fmt.Errorf("consul request %s: %w", key, err)
+		return "", fmt.Errorf("consul request %s: %w", key, err)
 	}
 	token, err := c.currentToken()
 	if err != nil {
-		return err
+		return "", err
 	}
 	if token != "" {
 		req.Header.Set(headerConsulToken, token)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("consul PUT kv/%s: %w", key, err)
+		return "", fmt.Errorf("consul %s kv/%s: %w", method, key, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	answer := strings.TrimSpace(string(data))
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("consul PUT kv/%s: %w", key, &StatusError{Code: resp.StatusCode, Body: strings.TrimSpace(string(data))})
+		return "", fmt.Errorf("consul %s kv/%s: %w", method, key, &StatusError{Code: resp.StatusCode, Body: answer})
 	}
-	if strings.TrimSpace(string(data)) != "true" {
-		return fmt.Errorf("consul PUT kv/%s: %w", key, ErrConflict)
-	}
-	return nil
+	return answer, nil
 }

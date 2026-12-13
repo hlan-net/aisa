@@ -326,7 +326,7 @@ func (p *Profiles) Run(ctx context.Context) {
 
 // apply replaces the profiles with those read.
 func (p *Profiles) apply(pairs []consul.Pair) {
-	valid, invalid, names := consul.ParseEntries(pairs, parseProfile)
+	valid, invalid, names := consul.ParseEntries(pairs, ParseProfile)
 	for _, name := range names {
 		// Consumers with this profile are denied with 503 until it is fixed.
 		p.log.Error("invalid quota profile", "profile", name, "error", invalid[name])
@@ -345,9 +345,10 @@ func (p *Profiles) apply(pairs []consul.Pair) {
 	}
 }
 
-// parseProfile reads a profile's JSON value, such as {"tokens_per_hour": 200000}. Fields it
+// ParseProfile reads a profile's JSON value, such as {"tokens_per_hour": 200000}. Fields it
 // does not know are ignored, so a later version can add some, but tokens_per_hour must be there.
-func parseProfile(value []byte) (Profile, error) {
+// The admin interface reads a profile with it too, so that it calls valid what aisa does.
+func ParseProfile(value []byte) (Profile, error) {
 	var raw struct {
 		TokensPerHour *int64  `json:"tokens_per_hour"`
 		DefaultModel  *string `json:"default_model"`
