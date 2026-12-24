@@ -80,11 +80,12 @@ type Kubernetes struct {
 	EmptyGrace time.Duration
 }
 
-// Consul is where aisa reads its quota profiles from (docs/concepts/CONSUL.md). The variables
-// are Consul's own, except the prefix.
+// Consul is where aisa reads everything that is not a secret: the consumers' declarations, the
+// quota profiles, the budgets, the prices and the backends (docs/concepts/CONSUL.md). The
+// variables are Consul's own, except the prefix.
 type Consul struct {
-	// Addr is Consul's address (CONSUL_HTTP_ADDR): host:port, or a URL with http or https.
-	// Empty turns quotas off.
+	// Addr is Consul's address (CONSUL_HTTP_ADDR, required): host:port, or a URL with http or
+	// https.
 	Addr string
 	// CACert is a PEM file with the CA of Consul's certificate (CONSUL_CACERT).
 	CACert string
@@ -93,14 +94,14 @@ type Consul struct {
 	// secrets engine. At most one of them is set.
 	Token     string
 	TokenFile string
-	// Prefix is where aisa's keys are in Consul KV (AISA_CONSUL_PREFIX): quota profiles are
-	// under <Prefix>/quotas/.
+	// Prefix is where aisa's keys are in Consul KV (AISA_CONSUL_PREFIX): the consumers are under
+	// <Prefix>/consumers/, the quota profiles under <Prefix>/quotas/.
 	Prefix string
 }
 
-// Redis holds the quota counters.
+// Redis holds the counters of the quotas and of the budgets.
 type Redis struct {
-	// Addr is Redis's host:port (AISA_REDIS_ADDR). Empty turns quotas off.
+	// Addr is Redis's host:port (AISA_REDIS_ADDR). Empty turns quotas and budgets off.
 	Addr string
 	// Username and Password authenticate to Redis (AISA_REDIS_USERNAME, AISA_REDIS_PASSWORD).
 	Username string
@@ -110,7 +111,7 @@ type Redis struct {
 // QuotasEnabled reports whether quotas are configured: Consul is always there, Redis is not.
 func (c Config) QuotasEnabled() bool { return c.Redis.Addr != "" }
 
-// Vault is where aisa reads consumers from (docs/concepts/VAULT.md).
+// Vault is where aisa reads the hashes of the consumers' keys from (docs/concepts/VAULT.md).
 type Vault struct {
 	// Addr is Vault's address (VAULT_ADDR, required).
 	Addr string

@@ -76,11 +76,11 @@ All API endpoints return standard JSON responses with appropriate HTTP status co
 
 ### Overview
 `GET /admin/api/overview`
-Returns system status, readiness probe states, and entity counts, and `metrics_addr`: the listen address of `/metrics` when it is apart from the admin interface's (`AISA_METRICS_ADDR`), or an empty string when `/metrics` is served on the same address.
+Returns system status, readiness probe states, and entity counts, and `metrics_addr`: the listen address of `/metrics` when it is apart from the admin interface's (`AISA_METRICS_ADDR`), or an empty string when `/metrics` is served on the same address. When Consul or Vault could not be read for a count, `unread` names what is missing (`consumers`, `quotas`, `backends`); those counts are zero because they are not known, and the page shows `?` for them.
 
 ### Consumers
 - `GET /admin/api/consumers`
-  Returns an array of consumers with their declaration and key status.
+  Returns an array of consumers with their declaration and key status. An item has `group` when the consumer names one ([`CONSUL.md`](../concepts/CONSUL.md#consumers-consul-kv)); it is read-only here. A declaration whose `group` is not a valid name has the status `invalid`.
 - `POST /admin/api/consumers`
   Creates a consumer declaration in Consul and stores its key hash in Vault.
   Payload:

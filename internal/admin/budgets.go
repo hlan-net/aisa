@@ -13,11 +13,7 @@ import (
 	"github.com/hlan-net/aisa/internal/consul"
 )
 
-const (
-	pathBudgets = "/budgets/"
-	// maxBudgetBody bounds the body of PUT /admin/api/budgets/{name}; a budget is a few fields.
-	maxBudgetBody = 64 << 10
-)
+const pathBudgets = "/budgets/"
 
 // UsageReporter reports a consumer's tokens in the current month; budgets.Monthly implements it.
 type UsageReporter interface {
@@ -110,8 +106,8 @@ func (h *Handler) listBudgets(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, items)
 }
 
-// budgetName returns the consumer named in the path, or writes the error and returns false.
-func budgetName(w http.ResponseWriter, r *http.Request) (string, bool) {
+// consumerName returns the consumer named in the path, or writes the error and returns false.
+func consumerName(w http.ResponseWriter, r *http.Request) (string, bool) {
 	name := strings.TrimSpace(r.PathValue("name"))
 	if name == "" {
 		writeError(w, http.StatusBadRequest, errConsumerNameRequired)
@@ -134,7 +130,7 @@ func (h *Handler) lookup(ctx context.Context, key string) (*consul.Pair, error) 
 }
 
 func (h *Handler) getBudget(w http.ResponseWriter, r *http.Request) {
-	name, ok := budgetName(w, r)
+	name, ok := consumerName(w, r)
 	if !ok {
 		return
 	}
@@ -156,11 +152,11 @@ func (h *Handler) getBudget(w http.ResponseWriter, r *http.Request) {
 // budget that aisa would refuse cannot be saved; it is stored with every field named.
 func (h *Handler) putBudget(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	name, ok := budgetName(w, r)
+	name, ok := consumerName(w, r)
 	if !ok {
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBudgetBody))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return
@@ -191,7 +187,7 @@ func (h *Handler) putBudget(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) deleteBudget(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	name, ok := budgetName(w, r)
+	name, ok := consumerName(w, r)
 	if !ok {
 		return
 	}
