@@ -32,6 +32,10 @@ const (
 	ResultDowngrade          = "downgrade"
 )
 
+// LimitsOK is the result of aisa_limits_requests_total for a consumer that got its quota and
+// budget. The others are those of aisa_decisions_total: deny_auth, unavailable and no_quota.
+const LimitsOK = "ok"
+
 // Values of the stage label of aisa_decide_stage_duration_seconds.
 const (
 	StageConsumer = "consumer" // finding the consumer of the key; waits for a Vault reload on an unknown key
@@ -95,6 +99,9 @@ type Metrics struct {
 	TTFT    *prometheus.HistogramVec
 	// Decisions counts the answers of the decision API by consumer and result.
 	Decisions *prometheus.CounterVec
+	// LimitsRequests counts the requests of consumers for their own quota and budget
+	// (GET /v1/limits), by consumer and result. They use no tokens.
+	LimitsRequests *prometheus.CounterVec
 	// DeprecatedKeyRequests counts the allowed requests made with a key that has been replaced
 	// and is valid only for the rest of its grace period, by consumer.
 	DeprecatedKeyRequests *prometheus.CounterVec
@@ -257,6 +264,10 @@ func New(version string) *Metrics {
 		Decisions: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "aisa_decisions_total",
 			Help: "Answers of the decision API.",
+		}, []string{"consumer", "result"}),
+		LimitsRequests: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "aisa_limits_requests_total",
+			Help: "Requests of consumers for their own quota and budget, which use no tokens.",
 		}, []string{"consumer", "result"}),
 		DeprecatedKeyRequests: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "aisa_deprecated_key_requests_total",
@@ -445,7 +456,7 @@ func New(version string) *Metrics {
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		buildInfo,
 		m.Requests, m.Tokens, m.Cost, m.BudgetLimit, m.BudgetSpent, m.Latency, m.TTFT, m.Decisions,
-		m.DeprecatedKeyRequests, m.DecideDuration, m.DecideStageDuration,
+		m.LimitsRequests, m.DeprecatedKeyRequests, m.DecideDuration, m.DecideStageDuration,
 		m.UsageEvents, m.UsageRequestsRejected, m.UsageMissing, m.TokensEstimated,
 		m.ConfigRenders, m.ConfigRendered, m.ConfigBackends, m.ConfigModels,
 		m.Consumers, m.ConsumerKeys, m.ConsumersUnreadable, m.ConsumerLoads, m.ConsumersLoaded,

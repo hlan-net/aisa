@@ -163,7 +163,7 @@ func TestRoutesUsageWrongMethod(t *testing.T) {
 	m := metrics.New("test")
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	srv := server.New(log, m.Handler(), time.Second)
-	routes(srv, http.NotFoundHandler(), ledger.New(m, ledger.NewDedup(10, time.Minute), nil, log, ledger.Options{}), http.NotFoundHandler(), nil)
+	routes(srv, http.NotFoundHandler(), http.NotFoundHandler(), ledger.New(m, ledger.NewDedup(10, time.Minute), nil, log, ledger.Options{}), http.NotFoundHandler(), nil)
 
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/usage", nil))
@@ -177,13 +177,33 @@ func TestRoutesUsageWrongMethod(t *testing.T) {
 	}
 }
 
+// A consumer reads its limits with GET /v1/limits, from the handler routes is given for them.
+func TestRoutesLimits(t *testing.T) {
+	m := metrics.New("test")
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	srv := server.New(log, m.Handler(), time.Second)
+	limits := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("limits-ok")) })
+	routes(srv, http.NotFoundHandler(), limits, http.NotFoundHandler(), http.NotFoundHandler(), nil)
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/limits", nil))
+	if rec.Code != http.StatusOK || rec.Body.String() != "limits-ok" {
+		t.Errorf("GET /v1/limits: %d %q, want 200 from the limits handler", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/limits", nil))
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST /v1/limits: %d, want 405", rec.Code)
+	}
+}
+
 func TestRoutesAdmin(t *testing.T) {
 	m := metrics.New("test")
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	// Without admin handler:
 	srvNoAdmin := server.New(log, m.Handler(), time.Second)
-	routes(srvNoAdmin, http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), nil)
+	routes(srvNoAdmin, http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), nil)
 	rec := httptest.NewRecorder()
 	srvNoAdmin.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/admin", nil))
 	if rec.Code != http.StatusNotFound {
@@ -196,7 +216,7 @@ func TestRoutesAdmin(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("admin-ok"))
 	})
-	routes(srvWithAdmin, http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), adminStub)
+	routes(srvWithAdmin, http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), http.NotFoundHandler(), adminStub)
 
 	rec = httptest.NewRecorder()
 	srvWithAdmin.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/admin", nil))

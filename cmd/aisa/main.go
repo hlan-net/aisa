@@ -257,10 +257,10 @@ func run(args []string) error {
 	}
 
 	srv := server.New(log, m.Handler(), cfg.ShutdownTimeout, checks...)
-	routes(srv,
-		decide.New(store, quota, m, log.With("component", "decide"),
-			decide.Options{DefaultQuotaProfile: cfg.DefaultQuotaProfile, Budget: budget, Provider: provider, Models: registry,
-				KeyGrace: cfg.Kubernetes.Grace}),
+	decision := decide.New(store, quota, m, log.With("component", "decide"),
+		decide.Options{DefaultQuotaProfile: cfg.DefaultQuotaProfile, Budget: budget, Provider: provider, Models: registry,
+			KeyGrace: cfg.Kubernetes.Grace})
+	routes(srv, decision, decision.Limits(),
 		ledger.New(m, ledger.NewDedup(cfg.Ledger.DedupCapacity, cfg.Ledger.DedupTTL), charger, log.With("component", "ledger"),
 			ledger.Options{EstimateDefaultTokens: cfg.Ledger.EstimateDefaultTokens, Pricer: prices, Budget: budgetCharger, Provider: providerCharger}),
 		render.New(m, log.With("component", "render")),
@@ -515,9 +515,10 @@ func observePrices(m *metrics.Metrics, s pricing.LoadStats) {
 }
 
 // routes registers the contract endpoints and optional admin interface.
-func routes(srv *server.Server, decision, usage, renders, adm http.Handler) {
+func routes(srv *server.Server, decision, limits, usage, renders, adm http.Handler) {
 	srv.Handle("POST /v1/decide", decision)
 	srv.Handle("GET /v1/decide", decision)
+	srv.Handle("GET /v1/limits", limits)
 	srv.Handle("POST /v1/usage", usage)
 	srv.Handle("POST /v1/render", renders)
 	if adm != nil {

@@ -30,6 +30,10 @@ gateway ─▶ usage event ─▶ aisa: update the token counters; cost = tokens
 - Quotas are on when `AISA_REDIS_ADDR` is set; Consul (`CONSUL_HTTP_ADDR`) is always read, the consumers are declared there ([`cmd/aisa`](../../cmd/aisa/main.go)).
 - Unit: tokens, not money. For local models this is the right unit, because they have no per-token price, and it protects the hardware from runaway scripts.
 
+## A consumer reads its own limits
+
+A consumer can read what is left of its quota and budget without spending tokens: `GET /v1/aisa/limits` through the proxy, with its key ([#151](https://github.com/hlan-net/aisa/issues/151); the answer in [`client-integration.md`](./client-integration.md#reading-your-limits), the contract in [`PROXY_CONTRACT.md`](../concepts/PROXY_CONTRACT.md#a-consumers-own-limits)). aisa answers it from the same reads as the decision, so the numbers are those the decision's headers would carry at that moment, and charges nothing: the request uses no tokens and is not counted against the quota. A used-up quota or budget is reported with `remaining: 0`, not refused. It answers only for the consumer of the key: a group's budget and a provider account's are the holder's. A consumer with no quota profile and no default is answered 403 `no_quota`, as the decision would answer it; a profile or budget aisa cannot read, 503, so a broken limit is not reported as none. The requests are counted in `aisa_limits_requests_total{consumer,result}` ([`usage-metrics.md`](./usage-metrics.md)).
+
 Gateway-native quota plugins (e.g. APISIX `ai-rate-limiting`) are **not** used. They would split the enforcement logic between aisa and each gateway.
 
 ## Budgets (v0.3.0)
