@@ -1,7 +1,8 @@
 #!/bin/sh
 # Seeds dev-mode Vault with the key hashes of the example consumers and the provider key from
 # docs/concepts/VAULT.md; the consumers themselves are declared in Consul (seed/consul.sh). The
-# keys are dev-only placeholders; the plaintext consumer keys match STUB_KEYS in compose.yaml.
+# keys are dev-only placeholders; each plaintext consumer key here is also in STUB_KEYS in
+# compose.yaml, which has more: dev-key-blocked and dev-key-old-chat-ui exist only in the stub.
 set -eu
 
 export VAULT_ADDR="${VAULT_ADDR:-http://vault:8200}"

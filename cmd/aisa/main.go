@@ -248,7 +248,7 @@ func run(args []string) error {
 	}
 
 	if cfg.Kubernetes.Enabled {
-		src := kubeSources{vault: vc, consul: cc, declarations: declarations, declared: declared, profiles: profileLookup}
+		src := kubeSources{vault: vc, consul: cc, declarations: declarations, declared: declared, profiles: profileLookup, prices: prices}
 		if err := runKubernetes(ctx, cfg, src, m, log.With("component", "kubernetes")); err != nil {
 			return err
 		}
@@ -258,7 +258,8 @@ func run(args []string) error {
 
 	srv := server.New(log, m.Handler(), cfg.ShutdownTimeout, checks...)
 	decision := decide.New(store, quota, m, log.With("component", "decide"),
-		decide.Options{DefaultQuotaProfile: cfg.DefaultQuotaProfile, Budget: budget, Provider: provider, Models: registry})
+		decide.Options{DefaultQuotaProfile: cfg.DefaultQuotaProfile, Budget: budget, Provider: provider, Models: registry,
+			KeyGrace: cfg.Kubernetes.Grace})
 	routes(srv, decision, decision.Limits(),
 		ledger.New(m, ledger.NewDedup(cfg.Ledger.DedupCapacity, cfg.Ledger.DedupTTL), charger, log.With("component", "ledger"),
 			ledger.Options{EstimateDefaultTokens: cfg.Ledger.EstimateDefaultTokens, Pricer: prices, Budget: budgetCharger, Provider: providerCharger}),
@@ -366,13 +367,15 @@ func observeBudgets(m *metrics.Metrics, s budgets.LoadStats) {
 }
 
 // kubeSources are what the Kubernetes objects are made from: the consumers' declarations, a
-// signal of their changes, the hashes in Vault and the catalog in Consul.
+// signal of their changes, the hashes in Vault, the catalog in Consul and the
+// model prices, which say whether a model is metered.
 type kubeSources struct {
 	vault        *vault.Client
 	consul       *consul.Client
 	declarations *consumers.Declarations
 	declared     <-chan struct{}
 	profiles     kube.ProfileLookup
+	prices       *pricing.Prices
 }
 
 // runKubernetes starts the passes over the consumers' Secrets and the Model objects, on the
@@ -407,6 +410,7 @@ func runKubernetes(ctx context.Context, cfg config.Config, src kubeSources, m *m
 		Descriptions: consul.KVPrefix{Client: src.consul, Prefix: cfg.Consul.Prefix + "/models/", What: "model descriptions"},
 		Endpoint:     k.ProxyURL,
 		Install:      k.Namespace,
+		Metered:      src.prices,
 		EmptyGrace:   k.EmptyGrace,
 		OnPass:       obs.models,
 	})

@@ -923,3 +923,38 @@ func TestDefaultModelInSecret(t *testing.T) {
 	kt.pass()
 	checkModels("chat", "")
 }
+
+func TestTheSecretSaysWhenItsKeyWasIssued(t *testing.T) {
+	kt := newKeysTest(t, news())
+	rotatedAt := func() string {
+		t.Helper()
+		return string(kt.secret("news", "aisa").Data[SecretKeyRotatedAt])
+	}
+	kt.pass()
+	if got := rotatedAt(); got != "2026-10-13T12:00:00Z" || got != kt.kv.get(t, "batch-jobs")[fieldIssuedAt] {
+		t.Errorf("after the issue: %s = %q, issued_at %v", SecretKeyRotatedAt, got, kt.kv.get(t, "batch-jobs")[fieldIssuedAt])
+	}
+
+	kt.now = kt.now.Add(30 * 24 * time.Hour)
+	kt.pass()
+	if got := rotatedAt(); got != "2026-11-12T12:00:00Z" || got != kt.kv.get(t, "batch-jobs")[fieldIssuedAt] {
+		t.Errorf("after the rotation: %s = %q, issued_at %v", SecretKeyRotatedAt, got, kt.kv.get(t, "batch-jobs")[fieldIssuedAt])
+	}
+
+	// A Secret without it, or with another time, is corrected by the next pass, its key kept.
+	key := kt.key("news", "aisa")
+	for _, edit := range []func(map[string][]byte){
+		func(d map[string][]byte) { delete(d, SecretKeyRotatedAt) },
+		func(d map[string][]byte) { d[SecretKeyRotatedAt] = []byte("2020-01-01T00:00:00Z") },
+	} {
+		s := kt.secret("news", "aisa")
+		edit(s.Data)
+		if _, err := kt.k8s.CoreV1().Secrets("news").Update(context.Background(), s, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		kt.pass()
+		if got := rotatedAt(); got != "2026-11-12T12:00:00Z" || kt.key("news", "aisa") != key {
+			t.Errorf("not corrected: %s = %q", SecretKeyRotatedAt, got)
+		}
+	}
+}

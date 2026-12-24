@@ -102,9 +102,11 @@ services:
     <<: *tools-image
     entrypoint: ["/usr/local/bin/stubaisa"]
     environment:
-      STUB_KEYS: dev-key-chat-ui=chat-ui,dev-key-batch-jobs=batch-jobs,dev-key-blocked=blocked
+      STUB_KEYS: dev-key-chat-ui=chat-ui,dev-key-batch-jobs=batch-jobs,dev-key-blocked=blocked,dev-key-old-chat-ui=chat-ui
       STUB_REWRITES: batch-jobs:cloud-large=qwen3
       STUB_DENY: blocked
+      # A rotated key of chat-ui in its grace period: its answers carry X-Aisa-Key-Deprecated.
+      STUB_DEPRECATED: dev-key-old-chat-ui=2026-12-01T08:00:00Z
     ports: ["127.0.0.1:8081:8080"]
     healthcheck:
       test: ["CMD", "/usr/local/bin/stubaisa", "-healthcheck", "http://127.0.0.1:8080/healthz"]
