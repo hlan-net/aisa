@@ -29,6 +29,7 @@ spec:
       additionalPrinterColumns:
         - {name: Model, type: string, jsonPath: .spec.model}
         - {name: Available, type: boolean, jsonPath: .status.available}
+        - {name: Metered, type: boolean, jsonPath: .spec.metered}
         - {name: Context, type: integer, jsonPath: .spec.contextLength}
         - {name: Age, type: date, jsonPath: .metadata.creationTimestamp}
       schema:
@@ -60,6 +61,11 @@ spec:
                 endpoint:
                   description: The proxy's OpenAI-compatible base URL of this install.
                   type: string
+                metered:
+                  description: >-
+                    Whether the model's use is charged to the consumer's own monthly budget:
+                    true when it has a price above zero in aisa/pricing/<model>.
+                  type: boolean
             status:
               type: object
               properties:
