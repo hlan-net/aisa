@@ -928,3 +928,46 @@ func TestQuotaResponseHeaders(t *testing.T) {
 		})
 	}
 }
+
+func TestDeprecatedKey(t *testing.T) {
+	// Superseded at 08:00 in UTC+2; with a grace of 168 h the key stops working a week later at
+	// 06:00 UTC, and the header says so in UTC.
+	superseded := time.Date(2026, 11, 24, 8, 0, 0, 0, time.FixedZone("EET", 2*3600))
+	keys := map[string]consumers.Consumer{
+		"key-old": {Name: "chat-ui", QuotaProfile: "interactive", KeySupersededAt: superseded},
+		"key-new": {Name: "chat-ui", QuotaProfile: "interactive"},
+	}
+	for _, tc := range []struct {
+		name       string
+		key        string
+		verdict    quotas.Verdict
+		wantStatus int
+		wantHeader string
+		wantCount  float64
+	}{
+		{"superseded key", "key-old", quotas.Verdict{Outcome: quotas.Allow, Limit: 100, Used: 1}, 200, "2026-12-01T06:00:00Z", 1},
+		{"current key", "key-new", quotas.Verdict{Outcome: quotas.Allow, Limit: 100, Used: 1}, 200, "", 0},
+		{"superseded key denied", "key-old", quotas.Verdict{Outcome: quotas.Exhausted, Limit: 100, Used: 120}, 429, "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := metrics.New("test")
+			h := New(fakeLookup{keys: keys}, &fakeQuota{verdict: tc.verdict}, m,
+				slog.New(slog.NewTextHandler(io.Discard, nil)), Options{KeyGrace: 168 * time.Hour})
+
+			req := httptest.NewRequest(http.MethodPost, "/v1/decide", strings.NewReader(`{"model":"qwen3"}`))
+			req.Header.Set("Authorization", "Bearer "+tc.key)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d; body %s", rec.Code, tc.wantStatus, rec.Body)
+			}
+			if got := rec.Header().Get(HeaderKeyDeprecated); got != tc.wantHeader {
+				t.Errorf("%s = %q, want %q", HeaderKeyDeprecated, got, tc.wantHeader)
+			}
+			if n := testutil.ToFloat64(m.DeprecatedKeyRequests.WithLabelValues("chat-ui")); n != tc.wantCount {
+				t.Errorf("aisa_deprecated_key_requests_total{chat-ui} = %v, want %v", n, tc.wantCount)
+			}
+		})
+	}
+}

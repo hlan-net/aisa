@@ -41,6 +41,7 @@ To ensure forward compatibility, client applications should treat the Secret con
 | `OPENAI_API_KEY` | **Mandatory** | Plaintext API key issued and rotated by AISA | `aisa-1a2b3c...` |
 | `AISA_BASE_URL` | *Recommended Alias* | Namespaced alias to prevent collision with direct OpenAI | `http://aisa-apisix.aisa.svc.cluster.local/v1` |
 | `AISA_API_KEY` | *Recommended Alias* | Namespaced alias to prevent collision with direct OpenAI | `aisa-1a2b3c...` |
+| `AISA_KEY_ROTATED_AT` | *Optional* | When the key in this Secret was issued, RFC 3339 in UTC; changes with every rotation | `2026-11-24T08:00:00Z` |
 | `OPENAI_MODEL` / `AISA_MODEL` / `LLM_MODEL` | *Optional* | Default model assigned to this consumer or quota profile (`default_model` in Consul) | `qwen3:8b` |
 
 > [!NOTE]
@@ -183,6 +184,7 @@ AISA automatically rotates consumer API keys on a configured schedule (default: 
        base_url = os.getenv("AISA_BASE_URL") or os.getenv("OPENAI_BASE_URL")
        return OpenAI(api_key=api_key, base_url=base_url)
    ```
+4. **Knowing that the key was replaced (`X-Aisa-Key-Deprecated`):** A response to a request made with a replaced key carries `X-Aisa-Key-Deprecated` with the time the key stops working, RFC 3339 in UTC (`2026-12-01T08:00:00Z`). The request itself succeeded; after that time the same key gets 401. The old key may still work for a minute or two after that time, until AISA has removed it, so do not rely on the exact second. Where AISA does not issue your keys (the holder gives your application its key instead of a Secret AISA writes), the holder's setup decides when the old key stops working; plan for the time in the header all the same. An application that sees the header should read the key again from the mounted file, or log a warning so the pod gets restarted; the holder sees the same requests in `aisa_deprecated_key_requests_total{consumer}`. A request made with the current key never carries the header. `AISA_KEY_ROTATED_AT` in the Secret tells which key is current: when it is later than the time the application read its key, the application holds an old one.
 
 ### Response Headers
 
@@ -192,6 +194,7 @@ Every inference response from the proxy includes headers for tracing and client-
 - `X-Aisa-Budget-Remaining`: Remaining tokens in the consumer's monthly budget (when the consumer has a budget).
 - `X-Aisa-Quota-Remaining`: Remaining tokens in the consumer's sliding quota window (when quotas are enabled and Redis answered).
 - `X-Aisa-Quota-Reset`: Whole seconds until the oldest usage in the current sliding window expires (`0` when the window is empty; omitted when quotas are disabled or Redis failed open).
+- `X-Aisa-Key-Deprecated`: Only when the request was made with a key that has been replaced: the time, RFC 3339 in UTC, when that key stops working (see [Key Rotation](#key-rotation-grace-period--volume-mounts)).
 
 ### Helm Chart Values (`values.yaml`)
 

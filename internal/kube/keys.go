@@ -34,6 +34,8 @@ const (
 	SecretAisaBaseURL = "AISA_BASE_URL"
 	SecretAisaKey     = "AISA_API_KEY"
 	SecretAisaModel   = "AISA_MODEL"
+	// SecretKeyRotatedAt is when the Secret's key was issued, RFC 3339 in UTC (#149).
+	SecretKeyRotatedAt = "AISA_KEY_ROTATED_AT"
 )
 
 // The fields of a consumer's secret in Vault that aisa writes besides key_sha256, which the
@@ -399,7 +401,7 @@ func (k *Keys) keep(ctx context.Context, c consumerRef, rec *record, secret *cor
 			return StateError, err
 		}
 	}
-	secret, err := k.restore(ctx, secret, name, model)
+	secret, err := k.restore(ctx, secret, name, model, rec.issuedAt)
 	if err != nil {
 		return StateError, err
 	}
@@ -432,7 +434,7 @@ func (k *Keys) issue(ctx context.Context, name string, t target, rec *record, se
 	if err := k.write(ctx, name, rec); err != nil {
 		return fmt.Errorf("make the new key valid: %w", err)
 	}
-	if err := k.writeSecret(ctx, name, t, secret, key, model); err != nil {
+	if err := k.writeSecret(ctx, name, t, secret, key, model, now); err != nil {
 		wait := min(max(k.backoff[name].wait*2, minRetry), maxRetry)
 		k.backoff[name] = retry{at: k.opts.Now().Add(wait), wait: wait}
 		return fmt.Errorf("write the new key to the Secret (next attempt in %s): %w", wait, err)
@@ -526,16 +528,19 @@ func (k *Keys) owns(s *corev1.Secret, name string) bool {
 
 // restore puts back what aisa manages in a Secret it owns: both the OpenAI-compatible names
 // (OPENAI_BASE_URL, OPENAI_API_KEY, OPENAI_MODEL, LLM_MODEL) and the namespaced names
-// (AISA_BASE_URL, AISA_API_KEY, AISA_MODEL). It returns the Secret as it is now.
-func (k *Keys) restore(ctx context.Context, s *corev1.Secret, name string, model modelSetting) (*corev1.Secret, error) {
+// (AISA_BASE_URL, AISA_API_KEY, AISA_MODEL), and AISA_KEY_ROTATED_AT, when the key was issued.
+// It returns the Secret as it is now.
+func (k *Keys) restore(ctx context.Context, s *corev1.Secret, name string, model modelSetting, issuedAt time.Time) (*corev1.Secret, error) {
 	key := s.Data[SecretKey]
 	if len(key) == 0 {
 		key = s.Data[SecretAisaKey]
 	}
+	rotatedAt := formatTime(issuedAt)
 	if string(s.Data[SecretBaseURL]) == k.opts.BaseURL &&
 		string(s.Data[SecretAisaBaseURL]) == k.opts.BaseURL &&
 		bytes.Equal(s.Data[SecretKey], key) &&
 		bytes.Equal(s.Data[SecretAisaKey], key) &&
+		string(s.Data[SecretKeyRotatedAt]) == rotatedAt &&
 		model.inSync(s.Data) {
 		return s, nil
 	}
@@ -547,6 +552,7 @@ func (k *Keys) restore(ctx context.Context, s *corev1.Secret, name string, model
 	next.Data[SecretAisaBaseURL] = []byte(k.opts.BaseURL)
 	next.Data[SecretKey] = key
 	next.Data[SecretAisaKey] = key
+	next.Data[SecretKeyRotatedAt] = []byte(rotatedAt)
 	model.apply(next.Data)
 	updated, err := k.k8s.CoreV1().Secrets(s.Namespace).Update(ctx, next, metav1.UpdateOptions{})
 	if err != nil {
@@ -556,9 +562,10 @@ func (k *Keys) restore(ctx context.Context, s *corev1.Secret, name string, model
 	return updated, nil
 }
 
-// writeSecret creates the Secret, or updates the one aisa owns, with the key. An update is
-// made on the version read, so it fails rather than undo a change it did not see.
-func (k *Keys) writeSecret(ctx context.Context, name string, t target, existing *corev1.Secret, key string, model modelSetting) error {
+// writeSecret creates the Secret, or updates the one aisa owns, with the key, issued at
+// issuedAt. An update is made on the version read, so it fails rather than undo a change it did
+// not see.
+func (k *Keys) writeSecret(ctx context.Context, name string, t target, existing *corev1.Secret, key string, model modelSetting, issuedAt time.Time) error {
 	meta := metav1.ObjectMeta{
 		Name:      t.name,
 		Namespace: t.namespace,
@@ -574,6 +581,8 @@ func (k *Keys) writeSecret(ctx context.Context, name string, t target, existing 
 		SecretKey:         []byte(key),
 		SecretAisaBaseURL: []byte(k.opts.BaseURL),
 		SecretAisaKey:     []byte(key),
+		// When the key was issued, so that an application can tell how old the key it holds is.
+		SecretKeyRotatedAt: []byte(formatTime(issuedAt)),
 	}
 	secrets := k.k8s.CoreV1().Secrets(t.namespace)
 	if existing == nil {
@@ -640,7 +649,7 @@ func (k *Keys) write(ctx context.Context, name string, r *record) error {
 	if r.issuedAt.IsZero() {
 		delete(data, fieldIssuedAt)
 	} else {
-		data[fieldIssuedAt] = r.issuedAt.UTC().Format(time.RFC3339)
+		data[fieldIssuedAt] = formatTime(r.issuedAt)
 	}
 	if err := k.kv.Write(ctx, k.opts.Mount, k.path(name), data, r.version); err != nil {
 		return fmt.Errorf("write the consumer's hashes: %w", err)
@@ -691,6 +700,9 @@ func (r *record) clean(now time.Time, current string, unwritten, grace time.Dura
 	}
 	return changed
 }
+
+// formatTime is how aisa writes a time to Vault and to the Secret: RFC 3339 in UTC, with seconds.
+func formatTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
 func readMarks(v any) map[string]time.Time {
 	marks := map[string]time.Time{}

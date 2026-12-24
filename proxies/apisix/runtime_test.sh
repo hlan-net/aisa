@@ -281,10 +281,12 @@ echo "== budget, quota and request-id headers (contract 1, proxy rule 6)"
 # X-Aisa-Quota-Remaining: 200000, and X-Aisa-Quota-Reset: 3600. The client gets them
 # and X-Aisa-Request-Id on the answer, and only aisa/proxy's: a client's own X-Aisa-*
 # headers are removed before the decision (rule 1).
+# response_header <header> [curl args]: the header of the answer to a chat request, made with
+# $AUTH, chat-ui's key when unset.
 response_header() {
     local hdr=$1
     shift
-    curl -sS -o /dev/null -D - -H "$CHAT_UI" -H "$JSON" "$@" \
+    curl -sS -o /dev/null -D - -H "${AUTH:-$CHAT_UI}" -H "$JSON" "$@" \
         -d '{"model":"qwen3","messages":[{"role":"user","content":"hello there"}]}' \
         "$PROXY/v1/chat/completions" | tr -d '\r' | awk -F': ' -v h="$hdr" 'tolower($1) == h { print $2 }'
 }
@@ -302,6 +304,13 @@ expect "a client's own X-Aisa-Quota-Remaining is replaced by the decision's" "20
     "$(response_header x-aisa-quota-remaining -H 'X-Aisa-Quota-Remaining: 999')"
 expect "the backend does not get X-Aisa-* headers" "" \
     "$(curl -fsS "$MOCK_LOCAL/debug/last-request" | jq -r '.headers | keys[] | ascii_downcase | select(startswith("x-aisa-"))')"
+# A rotated key in its grace period (#149): the stub's decisions for dev-key-old-chat-ui carry
+# X-Aisa-Key-Deprecated, and the client gets it; for the current key there is none, and a
+# client's own header does not reach the response.
+expect "the client gets X-Aisa-Key-Deprecated for a rotated key" "2026-12-01T08:00:00Z" \
+    "$(AUTH='Authorization: Bearer dev-key-old-chat-ui' response_header x-aisa-key-deprecated)"
+expect "no X-Aisa-Key-Deprecated for the current key, a client's own one dropped" "" \
+    "$(response_header x-aisa-key-deprecated -H 'X-Aisa-Key-Deprecated: 2000-01-01T00:00:00Z')"
 
 echo "== a model loses its last backend"
 curl -fsS -o /dev/null -X PUT "$CONSUL/v1/agent/service/deregister/runtime-test"

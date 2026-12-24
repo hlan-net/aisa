@@ -194,7 +194,7 @@ routes:
         uri: {{ or (env "AISA_DECIDE_URI") "http://aisa:8080/v1/decide" }}
         request_method: GET
         request_headers: [Authorization, X-Aisa-Requested-Model]
-        upstream_headers: [X-Aisa-Consumer, X-Aisa-Model, X-Aisa-Budget-Remaining, X-Aisa-Quota-Remaining, X-Aisa-Quota-Reset]
+        upstream_headers: [X-Aisa-Consumer, X-Aisa-Model, X-Aisa-Budget-Remaining, X-Aisa-Quota-Remaining, X-Aisa-Quota-Reset, X-Aisa-Key-Deprecated]
         client_headers: [Content-Type, Retry-After]
         extra_headers:
           X-Request-Id: $request_id
@@ -331,6 +331,7 @@ routes:
               set_if("X-Aisa-Budget-Remaining", ngx.var.http_x_aisa_budget_remaining)
               set_if("X-Aisa-Quota-Remaining", ngx.var.http_x_aisa_quota_remaining)
               set_if("X-Aisa-Quota-Reset", ngx.var.http_x_aisa_quota_reset)
+              set_if("X-Aisa-Key-Deprecated", ngx.var.http_x_aisa_key_deprecated)
             end
       http-logger:
         uri: {{ or (env "AISA_USAGE_URI") "http://aisa:8080/v1/usage" }}
@@ -424,6 +425,7 @@ routes:
               ctx.var.aisa_budget_remaining = one(headers["x-aisa-budget-remaining"])
               ctx.var.aisa_quota_remaining = one(headers["x-aisa-quota-remaining"])
               ctx.var.aisa_quota_reset = one(headers["x-aisa-quota-reset"])
+              ctx.var.aisa_key_deprecated = one(headers["x-aisa-key-deprecated"])
               -- Account isolation (PROXY_CONTRACT.md): ai-proxy-multi forwards every request
               -- header, so only these are left; the client's Authorization, OpenAI-Organization
               -- and the like, and aisa's own X-Aisa-*, never reach a provider. Host and the
@@ -455,6 +457,7 @@ routes:
               set_if("X-Aisa-Budget-Remaining", ctx.var.aisa_budget_remaining)
               set_if("X-Aisa-Quota-Remaining", ctx.var.aisa_quota_remaining)
               set_if("X-Aisa-Quota-Reset", ctx.var.aisa_quota_reset)
+              set_if("X-Aisa-Key-Deprecated", ctx.var.aisa_key_deprecated)
             end
       ai-proxy-multi:
         timeout: {{ sprig_mul $maxTimeoutSec 1000 }}

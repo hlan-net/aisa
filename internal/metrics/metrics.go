@@ -95,6 +95,9 @@ type Metrics struct {
 	TTFT    *prometheus.HistogramVec
 	// Decisions counts the answers of the decision API by consumer and result.
 	Decisions *prometheus.CounterVec
+	// DeprecatedKeyRequests counts the allowed requests made with a key that has been replaced
+	// and is valid only for the rest of its grace period, by consumer.
+	DeprecatedKeyRequests *prometheus.CounterVec
 	// DecideDuration is the time aisa takes to answer the decision API, by result, and
 	// DecideStageDuration the part of it spent in each stage, by stage.
 	DecideDuration      *prometheus.HistogramVec
@@ -255,6 +258,10 @@ func New(version string) *Metrics {
 			Name: "aisa_decisions_total",
 			Help: "Answers of the decision API.",
 		}, []string{"consumer", "result"}),
+		DeprecatedKeyRequests: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "aisa_deprecated_key_requests_total",
+			Help: "Allowed requests made with a key that has been replaced and stops working when its grace period ends.",
+		}, []string{"consumer"}),
 		DecideDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name:    "aisa_decide_duration_seconds",
 			Help:    "Time aisa took to answer the decision API, by result as in aisa_decisions_total.",
@@ -438,7 +445,7 @@ func New(version string) *Metrics {
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		buildInfo,
 		m.Requests, m.Tokens, m.Cost, m.BudgetLimit, m.BudgetSpent, m.Latency, m.TTFT, m.Decisions,
-		m.DecideDuration, m.DecideStageDuration,
+		m.DeprecatedKeyRequests, m.DecideDuration, m.DecideStageDuration,
 		m.UsageEvents, m.UsageRequestsRejected, m.UsageMissing, m.TokensEstimated,
 		m.ConfigRenders, m.ConfigRendered, m.ConfigBackends, m.ConfigModels,
 		m.Consumers, m.ConsumerKeys, m.ConsumersUnreadable, m.ConsumerLoads, m.ConsumersLoaded,

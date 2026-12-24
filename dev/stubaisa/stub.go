@@ -24,6 +24,9 @@ type Config struct {
 	Rewrites map[string]map[string]string
 	// Deny lists consumers that get 429, to simulate an exhausted quota or budget.
 	Deny []string
+	// Deprecated maps a plaintext key to the X-Aisa-Key-Deprecated value its allowed requests
+	// carry, to simulate a key that has been rotated and is in its grace period.
+	Deprecated map[string]string
 	// Capacity is the number of recorded requests kept for /debug/requests.
 	Capacity int
 	// Now returns the current time; tests replace it.
@@ -116,7 +119,8 @@ func (s *server) decide(w http.ResponseWriter, r *http.Request) {
 // decideInto fills in rec and the response headers and returns the status code.
 func (s *server) decideInto(rec *Record, r *http.Request, body []byte, h http.Header) int {
 	key, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	consumer, known := s.cfg.Keys[strings.TrimSpace(key)]
+	key = strings.TrimSpace(key)
+	consumer, known := s.cfg.Keys[key]
 	if !ok || !known {
 		return http.StatusUnauthorized
 	}
@@ -139,6 +143,9 @@ func (s *server) decideInto(rec *Record, r *http.Request, body []byte, h http.He
 	h.Set("X-Aisa-Budget-Remaining", "1000000")
 	h.Set("X-Aisa-Quota-Remaining", "200000")
 	h.Set("X-Aisa-Quota-Reset", "3600")
+	if until := s.cfg.Deprecated[key]; until != "" {
+		h.Set("X-Aisa-Key-Deprecated", until)
+	}
 	if id := r.Header.Get("X-Request-Id"); id != "" {
 		h.Set("X-Aisa-Request-Id", id)
 	}

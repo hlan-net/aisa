@@ -38,6 +38,10 @@ POST /v1/decide            (GET is accepted too, for gateways that cannot send a
                          the header, only the dev stub, so v1 is corrected instead of versioned.
                        X-Aisa-Quota-Remaining: 200000   (tokens left in the sliding window; only when quotas are enabled and Redis answered)
                        X-Aisa-Quota-Reset: 42           (whole seconds until the oldest usage in the window expires, 0 when empty; only when quotas are enabled and Redis answered)
+                       X-Aisa-Key-Deprecated: 2026-12-01T08:00:00Z
+                                                        (only when the key has been replaced by a newer one: when it stops
+                                                         working, its superseded_sha256 mark plus AISA_KEY_ROTATION_GRACE,
+                                                         RFC 3339 in UTC; never on the current key or on a denial)
        400 no model in the header or the body, or a model name longer than 256 bytes
        401 unknown or invalid credential
        403 the consumer has no quota profile and aisa has no default (no_quota)
@@ -55,6 +59,7 @@ POST /v1/decide            (GET is accepted too, for gateways that cannot send a
 
 - aisa authenticates the client (consumer key or JWT, both backed by Vault), so the gateway needs no per-consumer configuration.
 - The decision needs the **model name**, which is in the request body. Gateways that forward the body (Envoy `with_request_body`, APISIX `forward-auth` with `POST`) can send it directly. The preferred form is the `X-Aisa-Requested-Model` header, set by a small pre-step that copies `model` from the body, so aisa never receives the prompt (spike S8). The header takes precedence over the body.
+- **`X-Aisa-Key-Deprecated` is when the key stops working at the earliest.** The old key may keep working for a short while after it: until aisa's next pass over the consumers' Secrets has removed its hash from Vault (`AISA_KUBE_RESYNC`, 30 s by default), and its next reload of the consumers after that (`AISA_CONSUMER_REFRESH`, 60 s by default). A client must not rely on the exact second. Where aisa writes no Kubernetes objects, the holder removes the old hash, and that decides when the key stops working ([`VAULT.md`](./VAULT.md#first-version-consumer-keys)).
 - **Fail policy** is a property of the backend, set in its Consul service meta `fail_policy` ([`CONSUL.md`](./CONSUL.md#backends-consul-catalog)): `closed` (the default) or `open`. When aisa is unreachable, the gateway cannot tell who the consumer is, so the consumer plays no part: a request is served only by the requested model's backends whose policy is `open`, and answered with 503 when the model has none. Typically local models are `open` and paid providers `closed`.
 
 ### Proxy rules for the decision
@@ -66,7 +71,7 @@ Spike S8 showed that these must hold for the decision to be safe and for downgra
 3. **Route by `X-Aisa-Model` and forward the request with that model**, not the one the client asked for. A downgrade changes both the backend and the model name in the forwarded body.
 4. **Pass every answer aisa returns to the client unchanged**: 400, 401, 403, 404, 413, 429 and 503, with `Retry-After` when aisa sets it. A 503 from aisa is a decision (fail closed: it cannot verify credentials or quotas), not an outage, and must never lead to fail-open routing. aisa is *unreachable* only when the gateway gets no answer from it: the connection fails or the request times out. Then the gateway answers 503 itself when the requested model has no backend with `fail_policy = "open"`.
 5. **When aisa is unreachable, route by `X-Aisa-Requested-Model`** (rule 2), and only to the model's backends with `fail_policy = "open"`. Never route by `X-Aisa-Model` then: no decision set it. There is no downgrade and no alias is resolved (an alias is a name without a route, [`CONSUL.md`](./CONSUL.md#model-descriptions-consul-kv)), and any credential is accepted, including an unknown one. The usage events of these requests have an empty `consumer`; aisa counts them under the consumer `unknown` and charges no quota or budget.
-6. **Copy `X-Aisa-Budget-Remaining`, `X-Aisa-Quota-Remaining`, and `X-Aisa-Quota-Reset` from the decision to the client's response**, and only from the decision: the client's own `X-Aisa-*` headers are removed by rule 1, so the headers a client sees are what aisa said. When aisa sent none (no budget, quotas disabled, or Redis fail-open), the response carries none. The proxy also sets **`X-Aisa-Request-Id`** on every client response to the request ID it generated and sent in `X-Request-Id`, so application traces can be correlated with aisa access logs and metrics. None of these headers ever reach a provider ([account isolation](#account-isolation)).
+6. **Copy `X-Aisa-Budget-Remaining`, `X-Aisa-Quota-Remaining`, `X-Aisa-Quota-Reset` and `X-Aisa-Key-Deprecated` from the decision to the client's response**, and only from the decision: the client's own `X-Aisa-*` headers are removed by rule 1, so the headers a client sees are what aisa said. When aisa sent none (no budget, quotas disabled, Redis fail-open, or the current key), the response carries none. The proxy also sets **`X-Aisa-Request-Id`** on every client response to the request ID it generated and sent in `X-Request-Id`, so application traces can be correlated with aisa access logs and metrics. None of these headers ever reach a provider ([account isolation](#account-isolation)).
 
 ## 2. Usage events (after the request)
 
@@ -211,6 +216,7 @@ aisa exports its own normalized metrics, so the dashboards and alerts work with 
 | `aisa_budget_limit`, `aisa_budget_spent` | consumer, period |
 | `aisa_latency_seconds`, `aisa_ttft_seconds` (histograms) | model, backend |
 | `aisa_decisions_total` | consumer, result (`allow`/`deny_auth`/`invalid`/`no_quota`/`unavailable`/`deny_quota`/`deny_budget`/`deny_provider_budget`/`downgrade`); a rejected credential and a 503 before the credential is checked count under the consumer `unknown` |
+| `aisa_deprecated_key_requests_total` | consumer: allowed requests made with a key that has been replaced and stops working when its grace period ends, the requests that carried `X-Aisa-Key-Deprecated`; the holder sees which application has not picked up its new key |
 | `aisa_decide_duration_seconds` (histogram) | result, as in `aisa_decisions_total`: the time aisa took to answer `/v1/decide`, without the network to and from the gateway |
 | `aisa_decide_stage_duration_seconds` (histogram) | stage (`consumer`: finding the key's consumer, which waits for a reload from Vault only on an unknown key; `quota`: reading the token usage from Redis) |
 | `aisa_usage_events_total` | result (`accepted`/`duplicate`/`rejected`) |

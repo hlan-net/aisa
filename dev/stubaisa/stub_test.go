@@ -14,11 +14,12 @@ import (
 func newTestStub(t *testing.T) *httptest.Server {
 	t.Helper()
 	cfg := Config{
-		Keys:     map[string]string{"key-chat": "chat-ui", "key-batch": "batch-jobs", "key-blocked": "blocked"},
-		Rewrites: map[string]map[string]string{"batch-jobs": {"cloud-large": "qwen3"}},
-		Deny:     []string{"blocked"},
-		Capacity: 3,
-		Now:      func() time.Time { return time.Unix(1_700_000_000, 0) },
+		Keys:       map[string]string{"key-chat": "chat-ui", "key-chat-old": "chat-ui", "key-batch": "batch-jobs", "key-blocked": "blocked"},
+		Rewrites:   map[string]map[string]string{"batch-jobs": {"cloud-large": "qwen3"}},
+		Deny:       []string{"blocked"},
+		Deprecated: map[string]string{"key-chat-old": "2026-12-01T08:00:00Z", "key-blocked": "2026-12-01T08:00:00Z"},
+		Capacity:   3,
+		Now:        func() time.Time { return time.Unix(1_700_000_000, 0) },
 	}
 	srv := httptest.NewServer(newServer(cfg, slog.New(slog.NewTextHandler(io.Discard, nil))).handler())
 	t.Cleanup(srv.Close)
@@ -187,11 +188,13 @@ func TestConfigFromEnv(t *testing.T) {
 	t.Setenv("STUB_KEYS", "k1=chat-ui, k2=batch-jobs")
 	t.Setenv("STUB_REWRITES", "batch-jobs:cloud-large=qwen3")
 	t.Setenv("STUB_DENY", "blocked")
+	t.Setenv("STUB_DEPRECATED", "k1=2026-12-01T08:00:00Z")
 	cfg, err := configFromEnv()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Keys["k2"] != "batch-jobs" || cfg.Rewrites["batch-jobs"]["cloud-large"] != "qwen3" || cfg.Deny[0] != "blocked" {
+	if cfg.Keys["k2"] != "batch-jobs" || cfg.Rewrites["batch-jobs"]["cloud-large"] != "qwen3" || cfg.Deny[0] != "blocked" ||
+		cfg.Deprecated["k1"] != "2026-12-01T08:00:00Z" {
 		t.Errorf("cfg = %+v", cfg)
 	}
 
@@ -282,5 +285,20 @@ func TestHeadersRedacted(t *testing.T) {
 	}
 	if got := recs[0].Headers["Authorization"]; !strings.HasPrefix(got, "Bearer <redacted") {
 		t.Errorf("Authorization = %q, want the scheme kept", got)
+	}
+}
+
+func TestDecideDeprecatedKey(t *testing.T) {
+	srv := newTestStub(t)
+	for key, want := range map[string]string{
+		"key-chat-old": "2026-12-01T08:00:00Z",
+		"key-chat":     "",
+		// A denied request carries none, whatever its key.
+		"key-blocked": "",
+	} {
+		resp := do(t, srv, http.MethodPost, "/v1/decide", `{"model":"qwen3"}`, map[string]string{"Authorization": "Bearer " + key})
+		if got := resp.Header.Get("X-Aisa-Key-Deprecated"); got != want {
+			t.Errorf("%s: X-Aisa-Key-Deprecated = %q, want %q", key, got, want)
+		}
 	}
 }
