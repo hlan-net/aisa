@@ -30,6 +30,9 @@ type Consumer struct {
 	// in superseded_sha256 (docs/concepts/VAULT.md). Zero for the consumer's current key, and
 	// for a key whose mark cannot be read.
 	KeySupersededAt time.Time
+	// Group names the group the consumer belongs to, empty when it is in none. It is the
+	// holder's grouping: it is not written to the consumer's Secret nor sent in any header.
+	Group string
 }
 
 // Result of a lookup.
@@ -223,7 +226,7 @@ func (s *Store) declared(c Consumer) (Consumer, Result) {
 	decl, err := s.opts.Declared.Get(c.Name)
 	switch {
 	case err == nil:
-		c.QuotaProfile, c.Namespace, c.Secret = decl.QuotaProfile, decl.Namespace, decl.Secret
+		c.QuotaProfile, c.Namespace, c.Secret, c.Group = decl.QuotaProfile, decl.Namespace, decl.Secret, decl.Group
 		return c, Found
 	case errors.Is(err, ErrDeclarationsNotLoaded):
 		return Consumer{}, Unavailable

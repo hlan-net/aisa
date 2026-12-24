@@ -6,6 +6,8 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -42,6 +44,8 @@ type Options struct {
 	ConsulPrefix string // Prefix in Consul KV, defaults to "aisa"
 	VaultMount   string // KV v2 mount in Vault, defaults to "secret"
 	VaultPrefix  string // Prefix in Vault KV v2 mount, defaults to "aisa"
+	// Service is the backends' service name in the Consul catalog, "aisa-backend" when empty.
+	Service string
 	// Budgets reports the consumers' use of their monthly budgets; nil when aisa counts none.
 	Budgets UsageReporter
 	// MetricsAddr is the address /metrics is served on when that is not the address of the
@@ -74,6 +78,9 @@ func New(c ConsulClient, v VaultClient, m *metrics.Metrics, log *slog.Logger, op
 		opts.VaultPrefix = "aisa"
 	}
 	opts.VaultPrefix = strings.Trim(opts.VaultPrefix, "/")
+	if opts.Service == "" {
+		opts.Service = "aisa-backend"
+	}
 
 	h := &Handler{
 		consul:  c,
@@ -142,6 +149,22 @@ func protectJSON(next http.HandlerFunc) http.HandlerFunc {
 		}
 		next(w, r)
 	}
+}
+
+// maxBody bounds the JSON bodies the admin API reads: a consumer, a quota profile or a budget is
+// a few fields.
+const maxBody = 64 << 10
+
+// decodeBody reads the request's JSON body into v, and no more than maxBody of it. The whole
+// body is read before it is parsed, as putBudget reads a budget, so a body above maxBody is
+// refused even when a JSON value ends before the limit, and a body with anything but white
+// space after its value is refused as well.
+func decodeBody(w http.ResponseWriter, r *http.Request, v any) error {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+	if err != nil {
+		return fmt.Errorf("read: %w", err)
+	}
+	return json.Unmarshal(body, v)
 }
 
 // writeJSON writes status and encodes v as JSON to w.
