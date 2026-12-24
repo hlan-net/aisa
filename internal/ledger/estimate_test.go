@@ -90,6 +90,25 @@ func TestEstimatorCapacity(t *testing.T) {
 	}
 }
 
+// The models are bounded with the pairs: a model whose last pair gave way is forgotten, so
+// model names that never come back do not accumulate.
+func TestEstimatorForgetsAModelWithItsLastPair(t *testing.T) {
+	e := NewEstimator(7)
+	e.capacity = 2
+	for i := range 100 {
+		e.Observe("chat-ui", fmt.Sprintf("model-%d", i), 50)
+	}
+	if len(e.byModel) != 2 || len(e.byPair) != 2 {
+		t.Fatalf("models = %d, pairs = %d, want 2 and 2", len(e.byModel), len(e.byPair))
+	}
+	if got, src := e.Estimate("batch-jobs", "model-0"); src != estimateFromDefault || got != 7 {
+		t.Fatalf("a forgotten model: got %d from %q, want 7 from default", got, src)
+	}
+	if got, src := e.Estimate("batch-jobs", "model-99"); src != estimateFromModel || got != 50 {
+		t.Fatalf("a remembered model: got %d from %q, want 50 from model", got, src)
+	}
+}
+
 func TestEstimatorAtTheTopOfTheRange(t *testing.T) {
 	// AddTokens saturates at MaxInt64, and float64 rounds that to 2^63: the estimate must
 	// stay in range rather than overflow to a negative charge.

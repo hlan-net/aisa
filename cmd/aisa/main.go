@@ -27,6 +27,8 @@
 //	CONSUL_HTTP_TOKEN           a fixed Consul ACL token, for development
 //	CONSUL_HTTP_TOKEN_FILE      file with the Consul ACL token, read for each request
 //	AISA_CONSUL_PREFIX          prefix of aisa's keys in Consul KV                aisa
+//	AISA_DEFAULT_QUOTA_PROFILE  quota profile of a consumer that names none     (unset: 403 no_quota)
+//	AISA_TIMEZONE               IANA time zone of the budgets' calendar month     UTC
 //	AISA_ADMIN_ENABLED          enable admin interface and web UI at /admin       false
 //	AISA_REDIS_ADDR             Redis host:port for the quota counters; turns token quotas on
 //	AISA_REDIS_USERNAME         Redis ACL user
@@ -39,6 +41,8 @@
 //	AISA_KUBE_RESYNC            interval of the passes over the objects            30s
 //	AISA_KEY_ROTATION_INTERVAL  age at which a consumer's key is replaced (0: never) 720h
 //	AISA_KEY_ROTATION_GRACE     how long a replaced key stays valid                168h
+//	AISA_MODELS_EMPTY_GRACE     how long the catalog may offer no model before
+//	                            the Model objects are deleted                      5m
 //
 // With -healthcheck it asks the aisa that runs on AISA_ADDR for /healthz and exits, for the
 // health check of a container.
@@ -275,6 +279,7 @@ func adminOptions(cfg config.Config, usage admin.UsageReporter) admin.Options {
 		ConsulPrefix: cfg.Consul.Prefix,
 		VaultMount:   cfg.Vault.KVMount,
 		VaultPrefix:  cfg.Vault.Prefix,
+		Service:      backendService,
 		Budgets:      usage,
 		MetricsAddr:  cfg.MetricsAddr,
 	}
