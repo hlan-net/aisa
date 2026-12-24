@@ -6,6 +6,10 @@ The format is based on Keep a Changelog and follows semantic versioning.
 
 ## [Unreleased]
 
+### Added
+
+- **A consumer names its group** (`internal/consumers`, `internal/admin`, [#152](https://github.com/hlan-net/aisa/issues/152)): the first step of group budgets ([#140](https://github.com/hlan-net/aisa/issues/140)). A consumer's declaration in `aisa/consumers/<name>` takes an optional `group`, such as `"group": "retail-prod"`: one group per consumer, named by the rules of a consumer's name. A declaration with an invalid group name is invalid as a whole, logged and counted in `aisa_consumer_declarations_invalid`. `GET /admin/api/consumers` shows each consumer's group. Nothing is bounded by a group yet, and a consumer without one behaves as before.
+
 ### Fixed
 
 - **The APISIX proxy no longer reloads its config every few seconds** (`proxies/apisix/guard.sh`, [#163](https://github.com/hlan-net/aisa/issues/163)): `guard.sh` moved consul-template's staged file away when it promoted a render, so consul-template had nothing to compare the next render with and took every render for a change. Each poll of a provider key in Vault's KV v2, every 10 s, ran the guard, reported a render to aisa and reloaded APISIX; on a Raspberry Pi 4 the `consul-template` container used about half a core. The guard now checks and promotes a snapshot and leaves the staged file in place, so it runs only when a route, a key or a backend changes; a render that is the file APISIX already runs is not promoted again. A key rotated in Vault reaches APISIX as fast as before. Upgrading the proxy's chart is enough.

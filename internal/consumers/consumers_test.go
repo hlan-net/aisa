@@ -714,11 +714,17 @@ func TestLookupNeedsADeclaration(t *testing.T) {
 		t.Fatalf("before the declarations: %v, want Unavailable", res)
 	}
 
-	decl.decls = map[string]Declaration{"chat-ui": {QuotaProfile: "interactive"}}
+	decl.decls = map[string]Declaration{"chat-ui": {QuotaProfile: "interactive", Group: "retail-prod"}}
 	decl.invalid = map[string]error{"broken": errors.New("want a JSON object")}
 	got, res := s.Lookup(context.Background(), "key-chat")
-	if res != Found || got.QuotaProfile != "interactive" {
-		t.Fatalf("a declared consumer: %v %+v, want Found with its profile", res, got)
+	if res != Found || got.QuotaProfile != "interactive" || got.Group != "retail-prod" {
+		t.Fatalf("a declared consumer: %v %+v, want Found with its profile and group", res, got)
+	}
+
+	// A changed group is seen on the next lookup.
+	decl.decls["chat-ui"] = Declaration{QuotaProfile: "interactive", Group: "retail-test"}
+	if got, res := s.Lookup(context.Background(), "key-chat"); res != Found || got.Group != "retail-test" {
+		t.Fatalf("after a change of group: %v %+v, want group retail-test", res, got)
 	}
 
 	// A key whose consumer Vault has and Consul does not declare is unknown, and does not make

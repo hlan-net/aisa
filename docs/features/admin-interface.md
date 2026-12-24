@@ -80,7 +80,7 @@ Returns system status, readiness probe states, and entity counts, and `metrics_a
 
 ### Consumers
 - `GET /admin/api/consumers`
-  Returns an array of consumers with their declaration and key status.
+  Returns an array of consumers with their declaration and key status. An item has `group` when the consumer names one ([`CONSUL.md`](../concepts/CONSUL.md#consumers-consul-kv)); it is read-only here. A declaration whose `group` is not a valid name has the status `invalid`.
 - `POST /admin/api/consumers`
   Creates a consumer declaration in Consul and stores its key hash in Vault.
   Payload:
