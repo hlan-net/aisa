@@ -115,8 +115,9 @@ services:
   aisa:
     # The real aisa, built from the repository's Dockerfile. It reads the seeded consumers from
     # Vault and the quota profiles from Consul, keeps the quota counters in Redis and answers
-    # /v1/decide and /v1/usage; the gateway still uses stub-aisa until PR 5 (feature/apisix-adapter)
-    # switches it with the explicit log_format (#5).
+    # /v1/decide and /v1/usage. The gateway of this stack does not call it: dev/apisix/apisix.yaml
+    # points at stub-aisa, whose log the smoke test reads. The real aisa behind the proxy is what
+    # deploy/helm/test/install_test.sh tests.
     image: aisa:local
     build:
       context: ..

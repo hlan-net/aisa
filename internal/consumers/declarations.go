@@ -184,7 +184,7 @@ func (d *Declarations) apply(pairs []consul.Pair) {
 			invalid[kv.Key] = errors.New("a consumer may not be named " + metrics.ConsumerUnknown)
 			continue
 		}
-		decl, err := parseDeclaration(kv.Value)
+		decl, err := ParseDeclaration(kv.Value)
 		if err != nil {
 			invalid[kv.Key] = err
 			continue
@@ -210,12 +210,13 @@ func (d *Declarations) apply(pairs []consul.Pair) {
 	}
 }
 
-// parseDeclaration reads a declaration's JSON value, such as
+// ParseDeclaration reads a declaration's JSON value, such as
 // {"quota_profile": "batch", "namespace": "news", "secret": "aisa", "group": "retail-prod"}.
 // Every field is optional, except that namespace and secret come together; fields it does
 // not know are ignored, so a later version can add some. An empty object declares a
-// consumer without a quota.
-func parseDeclaration(value []byte) (Declaration, error) {
+// consumer without a quota. The admin interface reads a declaration with it too, so that it
+// calls valid what aisa does.
+func ParseDeclaration(value []byte) (Declaration, error) {
 	var raw struct {
 		QuotaProfile *string `json:"quota_profile"`
 		Namespace    *string `json:"namespace"`

@@ -42,7 +42,7 @@ func TestParseDeclaration(t *testing.T) {
 		"group a number":     {`{"group": 5}`, Declaration{}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, err := parseDeclaration([]byte(tc.value))
+			got, err := ParseDeclaration([]byte(tc.value))
 			if tc.bad {
 				if err == nil {
 					t.Fatalf("parsed %+v, want an error", got)
