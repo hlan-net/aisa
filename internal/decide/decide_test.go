@@ -1048,25 +1048,32 @@ func TestGroupBudget(t *testing.T) {
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
 
-			if rec.Code != tc.wantStatus {
-				t.Fatalf("status = %d, want %d; body %s", rec.Code, tc.wantStatus, rec.Body)
-			}
-			if got := rec.Header().Get(HeaderModel); got != tc.wantModel {
-				t.Errorf("X-Aisa-Model = %q, want %q", got, tc.wantModel)
-			}
-			if got := rec.Header().Get(HeaderBudgetRemaining); got != tc.wantRemain {
-				t.Errorf("X-Aisa-Budget-Remaining = %q, want %q", got, tc.wantRemain)
-			}
-			checkDenial(t, rec, tc.wantCode)
-			if strings.Contains(rec.Body.String(), "retail-prod") {
-				t.Errorf("the answer names the group: %s", rec.Body)
-			}
-			if n := testutil.ToFloat64(m.Decisions.WithLabelValues("chat-ui", tc.wantResult)); n != 1 {
-				t.Errorf("aisa_decisions_total{chat-ui,%s} = %v, want 1", tc.wantResult, n)
-			}
+			checkGroupAnswer(t, rec, m, tc.wantStatus, tc.wantModel, tc.wantCode, tc.wantResult, tc.wantRemain)
 			if got := strings.Join(g.checked, " "); got != tc.wantAsked {
 				t.Errorf("group asked about %q, want %q", got, tc.wantAsked)
 			}
 		})
+	}
+}
+
+// checkGroupAnswer checks a decision of TestGroupBudget: status, model, remaining budget, the
+// denial, that the body does not name the group, and the result counted.
+func checkGroupAnswer(t *testing.T, rec *httptest.ResponseRecorder, m *metrics.Metrics, status int, model, code, result, remain string) {
+	t.Helper()
+	if rec.Code != status {
+		t.Fatalf("status = %d, want %d; body %s", rec.Code, status, rec.Body)
+	}
+	if got := rec.Header().Get(HeaderModel); got != model {
+		t.Errorf("X-Aisa-Model = %q, want %q", got, model)
+	}
+	if got := rec.Header().Get(HeaderBudgetRemaining); got != remain {
+		t.Errorf("X-Aisa-Budget-Remaining = %q, want %q", got, remain)
+	}
+	checkDenial(t, rec, code)
+	if strings.Contains(rec.Body.String(), "retail-prod") {
+		t.Errorf("the answer names the group: %s", rec.Body)
+	}
+	if n := testutil.ToFloat64(m.Decisions.WithLabelValues("chat-ui", result)); n != 1 {
+		t.Errorf("aisa_decisions_total{chat-ui,%s} = %v, want 1", result, n)
 	}
 }
