@@ -29,7 +29,9 @@ const (
 	ResultDenyBudget   = "deny_budget"   // the consumer's budget exhausted (429)
 	// ResultDenyProviderBudget: the budget of a provider key that serves the model is exhausted (429).
 	ResultDenyProviderBudget = "deny_provider_budget"
-	ResultDowngrade          = "downgrade"
+	// ResultDenyGroupBudget: the budget of the consumer's group is exhausted (429).
+	ResultDenyGroupBudget = "deny_group_budget"
+	ResultDowngrade       = "downgrade"
 )
 
 // LimitsOK is the result of aisa_limits_requests_total for a consumer that got its quota and
@@ -162,6 +164,14 @@ type Metrics struct {
 	ProviderBudgets        prometheus.Gauge
 	ProviderBudgetsInvalid prometheus.Gauge
 	ProviderBudgetLoads    *prometheus.CounterVec
+	// GroupBudgetLimit and GroupBudgetSpent are the budget of a group of consumers and what
+	// its consumers have used of it, by group and period; GroupBudgets, GroupBudgetsInvalid
+	// and GroupBudgetLoads are the group budgets' counterparts of the consumers' above.
+	GroupBudgetLimit    *prometheus.GaugeVec
+	GroupBudgetSpent    *prometheus.GaugeVec
+	GroupBudgets        prometheus.Gauge
+	GroupBudgetsInvalid prometheus.Gauge
+	GroupBudgetLoads    *prometheus.CounterVec
 	// BudgetErrors counts failed calls to the budget counters in Redis and to Consul KV, by op.
 	BudgetErrors *prometheus.CounterVec
 
@@ -379,6 +389,26 @@ func New(version string) *Metrics {
 			Name: "aisa_provider_budget_loads_total",
 			Help: "Reads of the provider budgets from Consul KV.",
 		}, []string{"result"}),
+		GroupBudgetLimit: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "aisa_group_budget_limit",
+			Help: "Budget of a group of consumers for the period, in tokens on priced models.",
+		}, []string{"group", "period"}),
+		GroupBudgetSpent: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "aisa_group_budget_spent",
+			Help: "Tokens the consumers of a group used on priced models in the period.",
+		}, []string{"group", "period"}),
+		GroupBudgets: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "aisa_group_budgets",
+			Help: "Groups with a valid budget in Consul KV.",
+		}),
+		GroupBudgetsInvalid: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "aisa_group_budgets_invalid",
+			Help: "Group budgets in Consul KV that cannot be read; the group's consumers are answered 503 on priced models.",
+		}),
+		GroupBudgetLoads: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "aisa_group_budget_loads_total",
+			Help: "Reads of the group budgets from Consul KV.",
+		}, []string{"result"}),
 		BudgetErrors: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "aisa_budget_errors_total",
 			Help: "Failed reads and writes of the budget counters in Redis (check, charge) and of their copies in Consul KV (persist).",
@@ -464,6 +494,7 @@ func New(version string) *Metrics {
 		m.QuotaProfiles, m.QuotaProfilesInvalid, m.QuotaProfileLoads, m.QuotaErrors,
 		m.Budgets, m.BudgetsInvalid, m.BudgetLoads, m.BudgetErrors,
 		m.ProviderBudgetLimit, m.ProviderBudgetSpent, m.ProviderBudgets, m.ProviderBudgetsInvalid, m.ProviderBudgetLoads,
+		m.GroupBudgetLimit, m.GroupBudgetSpent, m.GroupBudgets, m.GroupBudgetsInvalid, m.GroupBudgetLoads,
 		m.ModelPrices, m.ModelPricesInvalid, m.ModelPriceLoads,
 		m.KubeLeader, m.KubePasses, m.ConsumerSecrets, m.ConsumerKeysIssued,
 		m.Models, m.ModelsAvailable, m.ModelConflicts, m.ModelDescriptionsInvalid,

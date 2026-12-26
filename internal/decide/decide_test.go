@@ -971,3 +971,116 @@ func TestDeprecatedKey(t *testing.T) {
 		})
 	}
 }
+
+// fakeGroup answers the group budget by model; a model it has no verdict for has no budget.
+type fakeGroup struct {
+	verdicts map[string]budgets.Verdict
+	checked  []string // "group/model"
+}
+
+func (f *fakeGroup) Check(_ context.Context, group, model string) budgets.Verdict {
+	f.checked = append(f.checked, group+"/"+model)
+	if v, ok := f.verdicts[model]; ok {
+		return v
+	}
+	return budgets.Verdict{Outcome: budgets.NoBudget}
+}
+
+// The budget of the consumer's group, after the consumer's own and before the provider's (#153).
+func TestGroupBudget(t *testing.T) {
+	allow := func(remaining int64) budgets.Verdict {
+		return budgets.Verdict{Outcome: budgets.Allow, Applies: true, Remaining: remaining}
+	}
+	none := budgets.Verdict{Outcome: budgets.NoBudget}
+	exhausted := func(on, to string) budgets.Verdict {
+		return budgets.Verdict{Outcome: budgets.Exhausted, Applies: true, Used: 100, Limit: 100, OnExhausted: on, DowngradeTo: to}
+	}
+	for _, tc := range []struct {
+		name       string
+		group      string // the consumer's
+		consumer   budgets.Verdict
+		verdicts   map[string]budgets.Verdict // the group's, by model
+		provider   budgets.Verdict
+		wantStatus int
+		wantModel  string
+		wantCode   string
+		wantResult string
+		wantRemain string
+		wantAsked  string
+	}{
+		{name: "in no group", group: "", consumer: allow(60), verdicts: map[string]budgets.Verdict{"cloud-large": exhausted(budgets.Reject, "")},
+			wantStatus: 200, wantModel: "cloud-large", wantResult: metrics.ResultAllow, wantRemain: "60", wantAsked: ""},
+		{name: "a group without a budget", group: "retail-prod", consumer: allow(60),
+			wantStatus: 200, wantModel: "cloud-large", wantResult: metrics.ResultAllow, wantRemain: "60", wantAsked: "retail-prod/cloud-large"},
+		{name: "the group has less left", group: "retail-prod", consumer: allow(60), verdicts: map[string]budgets.Verdict{"cloud-large": allow(40)},
+			wantStatus: 200, wantModel: "cloud-large", wantResult: metrics.ResultAllow, wantRemain: "40", wantAsked: "retail-prod/cloud-large"},
+		{name: "the consumer has less left", group: "retail-prod", consumer: allow(30), verdicts: map[string]budgets.Verdict{"cloud-large": allow(40)},
+			wantStatus: 200, wantModel: "cloud-large", wantResult: metrics.ResultAllow, wantRemain: "30", wantAsked: "retail-prod/cloud-large"},
+		{name: "only the group has a budget", group: "retail-prod", consumer: none, verdicts: map[string]budgets.Verdict{"cloud-large": allow(40)},
+			wantStatus: 200, wantModel: "cloud-large", wantResult: metrics.ResultAllow, wantRemain: "40", wantAsked: "retail-prod/cloud-large"},
+		{name: "exhausted, reject, though the consumer has room", group: "retail-prod", consumer: allow(60), verdicts: map[string]budgets.Verdict{"cloud-large": exhausted(budgets.Reject, "")},
+			wantStatus: 429, wantCode: "group_budget_exhausted", wantResult: metrics.ResultDenyGroupBudget, wantAsked: "retail-prod/cloud-large"},
+		{name: "exhausted, downgrade", group: "retail-prod", consumer: allow(60), verdicts: map[string]budgets.Verdict{"cloud-large": exhausted(budgets.Downgrade, "qwen3"), "qwen3": {Outcome: budgets.Allow, Remaining: 0}},
+			wantStatus: 200, wantModel: "qwen3", wantResult: metrics.ResultDowngrade, wantRemain: "0", wantAsked: "retail-prod/cloud-large retail-prod/qwen3"},
+		{name: "the downgrade's model is exhausted too", group: "retail-prod", consumer: allow(60), verdicts: map[string]budgets.Verdict{"cloud-large": exhausted(budgets.Downgrade, "other-cloud"), "other-cloud": exhausted(budgets.Downgrade, "qwen3")},
+			wantStatus: 429, wantCode: "group_budget_exhausted", wantResult: metrics.ResultDenyGroupBudget, wantAsked: "retail-prod/cloud-large retail-prod/other-cloud"},
+		{name: "already downgraded by the consumer's budget", group: "retail-prod", consumer: exhausted(budgets.Downgrade, "other-cloud"), verdicts: map[string]budgets.Verdict{"other-cloud": exhausted(budgets.Downgrade, "qwen3")},
+			wantStatus: 429, wantCode: "group_budget_exhausted", wantResult: metrics.ResultDenyGroupBudget, wantAsked: "retail-prod/other-cloud"},
+		{name: "a free model", group: "retail-prod", consumer: none, verdicts: map[string]budgets.Verdict{"cloud-large": {Outcome: budgets.Allow, Applies: false, Used: 100, Limit: 100}},
+			wantStatus: 200, wantModel: "cloud-large", wantResult: metrics.ResultAllow, wantRemain: "0", wantAsked: "retail-prod/cloud-large"},
+		{name: "broken", group: "retail-prod", consumer: allow(60), verdicts: map[string]budgets.Verdict{"cloud-large": {Outcome: budgets.Unavailable, Applies: true, Err: errors.New("monthly_tokens is missing")}},
+			wantStatus: 503, wantCode: "budget_unavailable", wantResult: metrics.ResultUnavailable, wantAsked: "retail-prod/cloud-large"},
+		{name: "the provider's ceiling still holds", group: "retail-prod", consumer: allow(60), verdicts: map[string]budgets.Verdict{"cloud-large": allow(40)},
+			provider:   budgets.Verdict{Outcome: budgets.Exhausted, Applies: true, Provider: "cloud", OnExhausted: budgets.Reject},
+			wantStatus: 429, wantCode: "provider_budget_exhausted", wantResult: metrics.ResultDenyProviderBudget, wantAsked: "retail-prod/cloud-large"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := metrics.New("test")
+			g := &fakeGroup{verdicts: tc.verdicts}
+			b := &fakeBudget{verdict: tc.consumer}
+			p := &fakeProvider{verdict: tc.provider}
+			q := &fakeQuota{verdict: quotas.Verdict{Outcome: quotas.Allow}}
+			l := fakeLookup{keys: map[string]consumers.Consumer{"key-chat": {Name: "chat-ui", QuotaProfile: "interactive", Group: tc.group}}}
+			h := New(l, q, m, slog.New(slog.NewTextHandler(io.Discard, nil)), Options{Budget: b, Group: g, Provider: p})
+
+			req := httptest.NewRequest(http.MethodPost, "/v1/decide", strings.NewReader(`{"model":"cloud-large"}`))
+			req.Header.Set("Authorization", "Bearer key-chat")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+
+			checkGroupAnswer(t, rec, m, groupAnswer{tc.wantStatus, tc.wantModel, tc.wantCode, tc.wantResult, tc.wantRemain})
+			if got := strings.Join(g.checked, " "); got != tc.wantAsked {
+				t.Errorf("group asked about %q, want %q", got, tc.wantAsked)
+			}
+		})
+	}
+}
+
+// groupAnswer is what a decision of TestGroupBudget is to answer.
+type groupAnswer struct {
+	status                      int
+	model, code, result, remain string
+}
+
+// checkGroupAnswer checks a decision of TestGroupBudget: status, model, remaining budget, the
+// denial, that the body does not name the group, and the result counted.
+func checkGroupAnswer(t *testing.T, rec *httptest.ResponseRecorder, m *metrics.Metrics, want groupAnswer) {
+	t.Helper()
+	status, model, code, result, remain := want.status, want.model, want.code, want.result, want.remain
+	if rec.Code != status {
+		t.Fatalf("status = %d, want %d; body %s", rec.Code, status, rec.Body)
+	}
+	if got := rec.Header().Get(HeaderModel); got != model {
+		t.Errorf("X-Aisa-Model = %q, want %q", got, model)
+	}
+	if got := rec.Header().Get(HeaderBudgetRemaining); got != remain {
+		t.Errorf("X-Aisa-Budget-Remaining = %q, want %q", got, remain)
+	}
+	checkDenial(t, rec, code)
+	if strings.Contains(rec.Body.String(), "retail-prod") {
+		t.Errorf("the answer names the group: %s", rec.Body)
+	}
+	if n := testutil.ToFloat64(m.Decisions.WithLabelValues("chat-ui", result)); n != 1 {
+		t.Errorf("aisa_decisions_total{chat-ui,%s} = %v, want 1", result, n)
+	}
+}

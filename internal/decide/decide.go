@@ -82,6 +82,9 @@ type Options struct {
 	DefaultQuotaProfile string
 	// Budget checks the consumer's monthly budget. Nil: budgets are not checked.
 	Budget BudgetChecker
+	// Group checks the monthly budget of the consumer's group, by the group's name. Nil: group
+	// budgets are not checked.
+	Group BudgetChecker
 	// Provider checks the budgets of the provider keys that serve the model. Nil: none.
 	Provider ProviderChecker
 	// Models resolves aliases to their models and tells a name aisa does not know (#89). Nil:
@@ -118,7 +121,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // decide answers the request and returns the result label of aisa_decisions_total it counted.
 // The stages run in the order of the contract: the credential, the model, the quota, the
-// consumer's budget, the provider's budget. Each returns its denial, or nil to go on.
+// consumer's budget, its group's budget, the provider's budget. Each returns its denial, or nil to go on.
 func (h *Handler) decide(w http.ResponseWriter, r *http.Request) string {
 	reqID := r.Header.Get(HeaderRequestID)
 	log := h.log.With("request_id", reqID)
@@ -147,19 +150,25 @@ func (h *Handler) decide(w http.ResponseWriter, r *http.Request) string {
 	}
 	rt := route{model: model, result: metrics.ResultAllow}
 	// remaining is X-Aisa-Budget-Remaining, sent with an allowed request of a consumer that has
-	// a budget; a denial carries no header of the kind.
+	// a budget or is in a group that has one: the smaller of the two. A denial carries no header
+	// of the kind.
 	remaining, d := h.checkBudget(r.Context(), log, consumer.Name, &rt)
 	if d != nil {
 		return h.deny(w, log, consumer.Name, *d)
 	}
+	groupRemaining, d := h.checkGroup(r.Context(), log, consumer, &rt)
+	if d != nil {
+		return h.deny(w, log, consumer.Name, *d)
+	}
+	remaining = smallest(remaining, groupRemaining)
 	if d := h.checkProvider(r.Context(), log, consumer.Name, &rt); d != nil {
 		return h.deny(w, log, consumer.Name, *d)
 	}
 
 	w.Header().Set(HeaderConsumer, consumer.Name)
 	w.Header().Set(HeaderModel, rt.model)
-	if remaining != "" {
-		w.Header().Set(HeaderBudgetRemaining, remaining)
+	if remaining >= 0 {
+		w.Header().Set(HeaderBudgetRemaining, strconv.FormatInt(remaining, 10))
 	}
 	if qh.remaining != "" {
 		w.Header().Set(HeaderQuotaRemaining, qh.remaining)
@@ -268,19 +277,20 @@ func budgetUnavailable() *denial {
 
 // checkBudget applies the consumer's monthly budget: it returns the denial of a consumer
 // whose budget is used up or cannot be known, or sends the request to the budget's downgrade
-// model. The string is the consumer's remaining tokens, "" for a consumer without a budget.
-func (h *Handler) checkBudget(ctx context.Context, log *slog.Logger, consumer string, rt *route) (string, *denial) {
+// model. The number is the consumer's remaining tokens, noRemaining for a consumer without a
+// budget.
+func (h *Handler) checkBudget(ctx context.Context, log *slog.Logger, consumer string, rt *route) (int64, *denial) {
 	if h.budget == nil {
-		return "", nil
+		return noRemaining, nil
 	}
 	v := h.budget.Check(ctx, consumer, rt.model)
 	switch v.Outcome {
 	case budgets.Unavailable:
 		log.Error("cannot check the budget", "consumer", consumer, "error", v.Err)
-		return "", budgetUnavailable()
+		return noRemaining, budgetUnavailable()
 	case budgets.Exhausted:
 		if v.OnExhausted != budgets.Downgrade || v.DowngradeTo == "" || v.DowngradeTo == rt.model {
-			return "", &denial{
+			return noRemaining, &denial{
 				status: http.StatusTooManyRequests, result: metrics.ResultDenyBudget,
 				typ: "insufficient_quota", code: "budget_exhausted",
 				msg: fmt.Sprintf("monthly budget exhausted: %d of %d tokens used on priced models", v.Used, v.Limit),
@@ -290,10 +300,64 @@ func (h *Handler) checkBudget(ctx context.Context, log *slog.Logger, consumer st
 		log.Info("downgrade", "consumer", consumer, "model", rt.model, "to", v.DowngradeTo)
 		rt.downgrade(h, v.DowngradeTo)
 	}
+	return remainingOf(v), nil
+}
+
+// noRemaining stands for no budget, and so no X-Aisa-Budget-Remaining.
+const noRemaining int64 = -1
+
+// remainingOf is the remaining tokens of a verdict, noRemaining when there is no budget or its
+// numbers are not known.
+func remainingOf(v budgets.Verdict) int64 {
 	if v.Outcome != budgets.NoBudget && v.Err == nil {
-		return strconv.FormatInt(v.Remaining, 10), nil
+		return v.Remaining
 	}
-	return "", nil
+	return noRemaining
+}
+
+// smallest is the smaller of two remaining budgets, either of which may be noRemaining.
+func smallest(a, b int64) int64 {
+	switch {
+	case a == noRemaining:
+		return b
+	case b == noRemaining:
+		return a
+	}
+	return min(a, b)
+}
+
+// checkGroup applies the monthly budget of the consumer's group, after the consumer's own: it
+// returns the denial of a request whose group's budget is used up or cannot be known, or sends
+// the request to the group budget's downgrade model. A request the consumer's budget already
+// downgraded is not downgraded again, and the downgrade's model is checked against the group's
+// budget too. The number is the group's remaining tokens, noRemaining for a consumer in no
+// group or in one without a budget. The 429 does not name the group: the group is the holder's
+// grouping, not something the application is told.
+func (h *Handler) checkGroup(ctx context.Context, log *slog.Logger, consumer consumers.Consumer, rt *route) (int64, *denial) {
+	if h.opts.Group == nil || consumer.Group == "" {
+		return noRemaining, nil
+	}
+	for {
+		v := h.opts.Group.Check(ctx, consumer.Group, rt.model)
+		switch v.Outcome {
+		case budgets.Unavailable:
+			log.Error("cannot check the group budget", "consumer", consumer.Name, "group", consumer.Group, "error", v.Err)
+			return noRemaining, budgetUnavailable()
+		case budgets.Exhausted:
+			if rt.result == metrics.ResultDowngrade || v.OnExhausted != budgets.Downgrade || v.DowngradeTo == "" || v.DowngradeTo == rt.model {
+				return noRemaining, &denial{
+					status: http.StatusTooManyRequests, result: metrics.ResultDenyGroupBudget,
+					typ: "insufficient_quota", code: "group_budget_exhausted",
+					msg: fmt.Sprintf("the monthly budget of the consumer's group is exhausted: %d of %d tokens used on priced models", v.Used, v.Limit),
+				}
+			}
+			log.Info("downgrade", "consumer", consumer.Name, "model", rt.model, "to", v.DowngradeTo, "group", consumer.Group)
+			rt.downgrade(h, v.DowngradeTo)
+			// Once more, for the downgrade's model; it is not downgraded again.
+			continue
+		}
+		return remainingOf(v), nil
+	}
 }
 
 // checkProvider applies the ceiling above the consumers (#33): the budgets of the provider
