@@ -1048,7 +1048,7 @@ func TestGroupBudget(t *testing.T) {
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
 
-			checkGroupAnswer(t, rec, m, tc.wantStatus, tc.wantModel, tc.wantCode, tc.wantResult, tc.wantRemain)
+			checkGroupAnswer(t, rec, m, groupAnswer{tc.wantStatus, tc.wantModel, tc.wantCode, tc.wantResult, tc.wantRemain})
 			if got := strings.Join(g.checked, " "); got != tc.wantAsked {
 				t.Errorf("group asked about %q, want %q", got, tc.wantAsked)
 			}
@@ -1056,10 +1056,17 @@ func TestGroupBudget(t *testing.T) {
 	}
 }
 
+// groupAnswer is what a decision of TestGroupBudget is to answer.
+type groupAnswer struct {
+	status                      int
+	model, code, result, remain string
+}
+
 // checkGroupAnswer checks a decision of TestGroupBudget: status, model, remaining budget, the
 // denial, that the body does not name the group, and the result counted.
-func checkGroupAnswer(t *testing.T, rec *httptest.ResponseRecorder, m *metrics.Metrics, status int, model, code, result, remain string) {
+func checkGroupAnswer(t *testing.T, rec *httptest.ResponseRecorder, m *metrics.Metrics, want groupAnswer) {
 	t.Helper()
+	status, model, code, result, remain := want.status, want.model, want.code, want.result, want.remain
 	if rec.Code != status {
 		t.Fatalf("status = %d, want %d; body %s", rec.Code, status, rec.Body)
 	}
