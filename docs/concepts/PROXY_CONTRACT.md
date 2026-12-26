@@ -244,6 +244,8 @@ aisa exports its own normalized metrics, so the dashboards and alerts work with 
 | `aisa_requests_total` | consumer, model, backend, status |
 | `aisa_tokens_total` | consumer, model, backend, direction (`prompt`/`completion`) |
 | `aisa_cost_total` | consumer, model, currency |
+| `aisa_group_tokens_total` | group, model, direction (`prompt`/`completion`): the tokens of a group's consumers, by the group a consumer is in when its usage arrives ([#154](https://github.com/hlan-net/aisa/issues/154)) |
+| `aisa_group_cost_total` | group, currency: what that use came to |
 | `aisa_budget_limit`, `aisa_budget_spent` | consumer, period |
 | `aisa_group_budget_limit`, `aisa_group_budget_spent` | group, period: a group's budget and what its consumers have used of it, on priced models ([#153](https://github.com/hlan-net/aisa/issues/153)) |
 | `aisa_latency_seconds`, `aisa_ttft_seconds` (histograms) | model, backend |

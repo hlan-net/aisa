@@ -691,3 +691,48 @@ func TestHandlerChargesGroups(t *testing.T) {
 		t.Errorf("charged %v without GroupOf", none.charges)
 	}
 }
+
+// The tokens and cost of a group's consumers go into the group's own metrics, by the group a
+// consumer is in when its event arrives; a consumer in no group adds to none (#154).
+func TestHandlerGroupMetrics(t *testing.T) {
+	m := metrics.New("test")
+	groups := map[string]string{"chat-ui": "retail-prod", "batch-jobs": "retail-prod"}
+	h := New(m, NewDedup(100, 5*time.Minute), nil, slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Options{Pricer: pricedModels{}, GroupOf: func(c string) string { return groups[c] }})
+	send := func(body string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/usage", strings.NewReader(body)))
+		if rec.Code != 200 {
+			t.Fatalf("status = %d: %s", rec.Code, rec.Body)
+		}
+	}
+	send(`[
+		{"request_id": "a", "consumer": "chat-ui", "model": "cloud-large", "status": 200, "prompt_tokens": 1000, "completion_tokens": 1000},
+		{"request_id": "b", "consumer": "batch-jobs", "model": "cloud-large", "status": 200, "prompt_tokens": 1000},
+		{"request_id": "c", "consumer": "batch-jobs", "model": "llama", "status": 200, "completion_tokens": 7},
+		{"request_id": "d", "consumer": "news", "model": "cloud-large", "status": 200, "prompt_tokens": 500}
+	]`)
+	for name, tc := range map[string]struct{ got, want float64 }{
+		"retail-prod cloud-large prompt":     {testutil.ToFloat64(m.GroupTokens.WithLabelValues("retail-prod", "cloud-large", metrics.DirectionPrompt)), 2000},
+		"retail-prod cloud-large completion": {testutil.ToFloat64(m.GroupTokens.WithLabelValues("retail-prod", "cloud-large", metrics.DirectionCompletion)), 1000},
+		"retail-prod llama completion":       {testutil.ToFloat64(m.GroupTokens.WithLabelValues("retail-prod", "llama", metrics.DirectionCompletion)), 7},
+		// 2000 × 0.003/1k + 1000 × 0.015/1k
+		"retail-prod cost EUR": {testutil.ToFloat64(m.GroupCost.WithLabelValues("retail-prod", "EUR")), 0.021},
+		"groups":               {float64(testutil.CollectAndCount(m.GroupCost)), 1},
+	} {
+		if diff := tc.got - tc.want; diff > 1e-9 || diff < -1e-9 {
+			t.Errorf("%s = %v, want %v", name, tc.got, tc.want)
+		}
+	}
+
+	// chat-ui moves to another group: the new one grows, the old one keeps what it has.
+	groups["chat-ui"] = "retail-test"
+	send(`[{"request_id": "e", "consumer": "chat-ui", "model": "cloud-large", "status": 200, "prompt_tokens": 10}]`)
+	if n := testutil.ToFloat64(m.GroupTokens.WithLabelValues("retail-test", "cloud-large", metrics.DirectionPrompt)); n != 10 {
+		t.Errorf("retail-test prompt = %v, want 10", n)
+	}
+	if n := testutil.ToFloat64(m.GroupTokens.WithLabelValues("retail-prod", "cloud-large", metrics.DirectionPrompt)); n != 2000 {
+		t.Errorf("retail-prod prompt after the move = %v, want 2000", n)
+	}
+}

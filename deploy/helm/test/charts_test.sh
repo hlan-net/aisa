@@ -217,7 +217,7 @@ alerts() {
     local rendered=$1
     awk '/^kind:/{r = ($2 == "PrometheusRule")} r && /- alert: /{print $3}' "$rendered" | LC_ALL=C sort | tr '\n' ' '
 }
-want="AisaBudgetCountersFailing AisaBudgetExhausted AisaBudgetInvalid AisaBudgetSoftLimit AisaConfigEmpty AisaConfigHeld AisaConfigRenderRejected AisaConsumerDeclarationInvalid AisaConsumerSecretFailing AisaConsumersStale AisaConsumersUnreadable AisaDefaultModelUnknown AisaDown AisaKubeNoLeader AisaKubeWritesFailing AisaModelUnavailable AisaProviderBudgetSoftLimit AisaQuotaCountersFailing AisaQuotaProfileInvalid AisaQuotaProfileMissing AisaSlowDecisions AisaSlowFirstToken AisaUsageEventsRejected AisaUsageMissing AisaUsageRequestsRejected "
+want="AisaBudgetCountersFailing AisaBudgetExhausted AisaBudgetInvalid AisaBudgetSoftLimit AisaConfigEmpty AisaConfigHeld AisaConfigRenderRejected AisaConsumerDeclarationInvalid AisaConsumerSecretFailing AisaConsumersStale AisaConsumersUnreadable AisaDefaultModelUnknown AisaDown AisaGroupBudgetSoftLimit AisaKubeNoLeader AisaKubeWritesFailing AisaModelUnavailable AisaProviderBudgetSoftLimit AisaQuotaCountersFailing AisaQuotaProfileInvalid AisaQuotaProfileMissing AisaSlowDecisions AisaSlowFirstToken AisaUsageEventsRejected AisaUsageMissing AisaUsageRequestsRejected "
 [[ "$(alerts "$OUT/monitoring.yaml")" == "$want" ]] || fail "alerts in the PrometheusRule: $(alerts "$OUT/monitoring.yaml")"
 grep -q 'up{job="aisa-metrics",namespace="aisa"}' "$OUT/monitoring.yaml" || fail "AisaDown does not watch the job aisa-metrics"
 grep -qE '^ +expr: .*(apisix|consul_)' "$OUT/monitoring.yaml" && fail "an alert depends on a gateway or Consul metric"

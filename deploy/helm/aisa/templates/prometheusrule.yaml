@@ -204,6 +204,13 @@ spec:
           annotations:
             summary: "{{ `{{ $labels.consumer }}` }} has used {{ `{{ $value | humanizePercentage }}` }} of its budget"
             description: "The consumer's budget for the {{ `{{ $labels.period }}` }} is over 80 % spent."
+        - alert: AisaGroupBudgetSoftLimit
+          expr: aisa_group_budget_spent / aisa_group_budget_limit > 0.8
+          labels:
+            severity: warning
+          annotations:
+            summary: "the group {{ `{{ $labels.group }}` }} has used {{ `{{ $value | humanizePercentage }}` }} of its budget"
+            description: "The budget of the group for the {{ `{{ $labels.period }}` }} is over 80 % spent; past it, its consumers' requests to priced models are denied or downgraded, whatever is left of their own budgets."
         - alert: AisaProviderBudgetSoftLimit
           expr: aisa_provider_budget_spent / aisa_provider_budget_limit > 0.8
           labels:
