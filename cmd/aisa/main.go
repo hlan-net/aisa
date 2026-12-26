@@ -175,6 +175,8 @@ func run(args []string) error {
 		charger         ledger.Charger
 		budget          decide.BudgetChecker
 		budgetCharger   ledger.Charger
+		group           decide.BudgetChecker
+		groupCharger    ledger.Charger
 		provider        decide.ProviderChecker
 		providerCharger ledger.ProviderCharger
 		budgetUsage     admin.UsageReporter
@@ -232,6 +234,14 @@ func run(args []string) error {
 		budget, budgetCharger, budgetUsage = monthly, monthly, monthly
 		checks = append(checks, server.Check{Name: "budgets", Probe: budgetSet.Ready})
 
+		// The budgets of the groups of consumers (#153), between the consumer's and the
+		// provider account's.
+		groupMonthly, groupSet := newGroupBudgets(cfg, cc, rdb, prices, m, log.With("component", "budgets"))
+		go groupSet.Run(ctx)
+		go groupMonthly.Run(ctx)
+		group, groupCharger = groupMonthly, groupMonthly
+		checks = append(checks, server.Check{Name: "group_budgets", Probe: groupSet.Ready})
+
 		// The ceiling above the consumers (#33): a budget per provider key, applied through
 		// the catalog, which says which keys serve a model.
 		ceiling, providerSet, providerMonthly, catalog := newCeiling(cfg, cc, rdb, m, log.With("component", "budgets"))
@@ -258,11 +268,12 @@ func run(args []string) error {
 
 	srv := server.New(log, m.Handler(), cfg.ShutdownTimeout, checks...)
 	decision := decide.New(store, quota, m, log.With("component", "decide"),
-		decide.Options{DefaultQuotaProfile: cfg.DefaultQuotaProfile, Budget: budget, Provider: provider, Models: registry,
+		decide.Options{DefaultQuotaProfile: cfg.DefaultQuotaProfile, Budget: budget, Group: group, Provider: provider, Models: registry,
 			KeyGrace: cfg.Kubernetes.Grace})
 	routes(srv, decision, decision.Limits(),
 		ledger.New(m, ledger.NewDedup(cfg.Ledger.DedupCapacity, cfg.Ledger.DedupTTL), charger, log.With("component", "ledger"),
-			ledger.Options{EstimateDefaultTokens: cfg.Ledger.EstimateDefaultTokens, Pricer: prices, Budget: budgetCharger, Provider: providerCharger}),
+			ledger.Options{EstimateDefaultTokens: cfg.Ledger.EstimateDefaultTokens, Pricer: prices, Budget: budgetCharger,
+				Group: groupCharger, GroupOf: groupOf(declarations), Provider: providerCharger}),
 		render.New(m, log.With("component", "render")),
 		adminHandler)
 	if err := srv.Run(ctx, cfg.Addr, cfg.MetricsAddr); err != nil {
@@ -311,15 +322,64 @@ func newBudgets(cfg config.Config, cc *consul.Client, rdb *redis.Client, prices 
 	set := budgets.NewBudgets(
 		consul.KVPrefix{Client: cc, Prefix: cfg.Consul.Prefix + "/budgets/", What: "budgets"},
 		log,
-		budgets.Options{OnLoad: func(s budgets.LoadStats) {
-			observeBudgets(m, s)
-			if s.Err == nil && monthly != nil {
-				monthly.Observe(context.Background())
-			}
-		}})
+		budgets.Options{
+			OnLoad: func(s budgets.LoadStats) {
+				observeBudgets(m, s)
+				if s.Err == nil && monthly != nil {
+					monthly.Observe(context.Background())
+				}
+			},
+			// The folders of the provider and group budgets are no consumers.
+			Reserved: []string{"providers", "groups"},
+		})
 	monthly = budgets.NewMonthly(set, budgets.NewMonths(rdb, "aisa:"), cc, prices, m, log,
 		budgets.MonthlyOptions{Location: loc, StatePrefix: cfg.Consul.Prefix + "/state/"})
 	return monthly, set
+}
+
+// newGroupBudgets returns the budgets of the groups of consumers, aisa/budgets/groups/<group>,
+// with their counters in Redis (aisa:group-), persisted under aisa/state/groups/, bounding the
+// models with a price as a consumer's budget does; the caller runs both.
+func newGroupBudgets(cfg config.Config, cc *consul.Client, rdb *redis.Client, prices *pricing.Prices, m *metrics.Metrics, log *slog.Logger) (*budgets.Monthly, *budgets.Budgets) {
+	loc, err := time.LoadLocation(cfg.Timezone)
+	if err != nil {
+		loc = time.UTC
+	}
+	var monthly *budgets.Monthly
+	set := budgets.NewBudgets(
+		consul.KVPrefix{Client: cc, Prefix: cfg.Consul.Prefix + "/budgets/groups/", What: "group budgets"},
+		log,
+		budgets.Options{OnLoad: func(s budgets.LoadStats) {
+			if s.Err != nil {
+				m.GroupBudgetLoads.WithLabelValues(metrics.LoadError).Inc()
+				return
+			}
+			m.GroupBudgetLoads.WithLabelValues(metrics.LoadOK).Inc()
+			m.GroupBudgets.Set(float64(s.Valid))
+			m.GroupBudgetsInvalid.Set(float64(s.Invalid))
+			if monthly != nil {
+				monthly.Observe(context.Background())
+			}
+		}})
+	monthly = budgets.NewMonthly(set, budgets.NewMonths(rdb, "aisa:group-"), cc, prices, m, log,
+		budgets.MonthlyOptions{
+			Location: loc, StatePrefix: cfg.Consul.Prefix + "/state/groups/",
+			Limit: m.GroupBudgetLimit, Spent: m.GroupBudgetSpent, Label: "group",
+		})
+	return monthly, set
+}
+
+// groupOf returns the group a consumer is in by its declaration now, "" when it is in none or
+// its declaration cannot be read: the ledger charges a group by the consumer's group when the
+// usage event arrives.
+func groupOf(d *consumers.Declarations) func(string) string {
+	return func(consumer string) string {
+		decl, err := d.Get(consumer)
+		if err != nil {
+			return ""
+		}
+		return decl.Group
+	}
 }
 
 // newCeiling returns the ceiling of the provider budgets, aisa/budgets/providers/<key>, with
