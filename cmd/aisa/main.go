@@ -349,24 +349,28 @@ func newGroupBudgets(cfg config.Config, cc *consul.Client, rdb *redis.Client, pr
 	set := budgets.NewBudgets(
 		consul.KVPrefix{Client: cc, Prefix: cfg.Consul.Prefix + "/budgets/groups/", What: "group budgets"},
 		log,
-		budgets.Options{OnLoad: func(s budgets.LoadStats) {
-			if s.Err != nil {
-				m.GroupBudgetLoads.WithLabelValues(metrics.LoadError).Inc()
-				return
-			}
-			m.GroupBudgetLoads.WithLabelValues(metrics.LoadOK).Inc()
-			m.GroupBudgets.Set(float64(s.Valid))
-			m.GroupBudgetsInvalid.Set(float64(s.Invalid))
-			if monthly != nil {
-				monthly.Observe(context.Background())
-			}
-		}})
+		budgets.Options{OnLoad: func(s budgets.LoadStats) { observeGroupBudgets(m, s, monthly) }})
 	monthly = budgets.NewMonthly(set, budgets.NewMonths(rdb, "aisa:group-"), cc, prices, m, log,
 		budgets.MonthlyOptions{
 			Location: loc, StatePrefix: cfg.Consul.Prefix + "/state/groups/",
 			Limit: m.GroupBudgetLimit, Spent: m.GroupBudgetSpent, Label: "group",
 		})
 	return monthly, set
+}
+
+// observeGroupBudgets puts the result of a load of the group budgets into the metrics, and sets
+// the gauges of the budgets read, when monthly is there.
+func observeGroupBudgets(m *metrics.Metrics, s budgets.LoadStats, monthly *budgets.Monthly) {
+	if s.Err != nil {
+		m.GroupBudgetLoads.WithLabelValues(metrics.LoadError).Inc()
+		return
+	}
+	m.GroupBudgetLoads.WithLabelValues(metrics.LoadOK).Inc()
+	m.GroupBudgets.Set(float64(s.Valid))
+	m.GroupBudgetsInvalid.Set(float64(s.Invalid))
+	if monthly != nil {
+		monthly.Observe(context.Background())
+	}
 }
 
 // groupOf returns the group a consumer is in by its declaration now, "" when it is in none or
