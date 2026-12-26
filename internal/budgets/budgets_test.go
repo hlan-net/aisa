@@ -660,3 +660,90 @@ func TestUsage(t *testing.T) {
 		t.Errorf("nobody used = %d", used)
 	}
 }
+
+// A reserved name, a folder of another set of budgets, cannot have a budget in this one.
+func TestReservedNames(t *testing.T) {
+	var stats LoadStats
+	b := NewBudgets(nil, discard, Options{Reserved: []string{"providers", "groups"}, OnLoad: func(s LoadStats) { stats = s }})
+	b.apply([]consul.Pair{
+		{Key: "chat-ui", Value: []byte(`{"monthly_tokens": 10}`)},
+		{Key: "groups", Value: []byte(`{"monthly_tokens": 10}`)},
+		{Key: "providers", Value: []byte(`{}`)},
+		{Key: "groups/retail-prod", Value: []byte(`{"monthly_tokens": 10}`)},
+	})
+	if stats.Valid != 1 || stats.Invalid != 2 {
+		t.Errorf("stats = %+v, want 1 valid and 2 invalid", stats)
+	}
+	for _, name := range []string{"groups", "providers"} {
+		if _, err := b.Get(name); err == nil || !strings.Contains(err.Error(), "reserved") {
+			t.Errorf("%s: err = %v, want reserved", name, err)
+		}
+	}
+}
+
+// A group's budget is a set of its own beside the consumers': its month is counted under its
+// own keys in Redis and persisted under its own prefix, which the consumers' load does not
+// read, and survives a restart and a lost Redis (#153).
+func TestGroupMonthSurvivesARestart(t *testing.T) {
+	ctx := context.Background()
+	kv := &fakeKV{data: map[string][]byte{
+		"aisa/state/chat-ui/2026-10": []byte(`{"tokens": 5}`),
+	}}
+	loc, err := time.LoadLocation("Europe/Helsinki")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 10, 21, 12, 0, 0, 0, loc)
+	start := func() (*Monthly, *Monthly, *miniredis.Miniredis) {
+		mr := miniredis.RunT(t)
+		mr.SetTime(now)
+		rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+		t.Cleanup(func() { _ = rdb.Close() })
+		m := metrics.New("test")
+		consumers := NewBudgets(nil, discard, Options{Reserved: []string{"providers", "groups"}})
+		consumers.apply([]consul.Pair{{Key: "chat-ui", Value: []byte(`{"monthly_tokens": 1000}`)}})
+		groups := NewBudgets(nil, discard, Options{})
+		groups.apply([]consul.Pair{{Key: "retail-prod", Value: []byte(`{"monthly_tokens": 100}`)}})
+		paid := paidModels{"cloud-large": true}
+		clock := func() time.Time { return now }
+		c := NewMonthly(consumers, NewMonths(rdb, "aisa:"), kv, paid, m, discard,
+			MonthlyOptions{Location: loc, StatePrefix: "aisa/state/", Now: clock})
+		g := NewMonthly(groups, NewMonths(rdb, "aisa:group-"), kv, paid, m, discard,
+			MonthlyOptions{Location: loc, StatePrefix: "aisa/state/groups/", Now: clock,
+				Limit: m.GroupBudgetLimit, Spent: m.GroupBudgetSpent, Label: "group"})
+		c.load(ctx)
+		g.load(ctx)
+		return c, g, mr
+	}
+
+	c, g, _ := start()
+	// Two consumers' tokens use up the group's month together.
+	for _, tokens := range []int64{60, 40} {
+		if err := g.Charge(ctx, "retail-prod", tokens, time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if v := g.Check(ctx, "retail-prod", "cloud-large"); v.Outcome != Exhausted || v.Used != 100 {
+		t.Fatalf("group after 100 tokens: %+v", v)
+	}
+	if v := c.Check(ctx, "chat-ui", "cloud-large"); v.Used != 5 {
+		t.Errorf("the consumer's month moved with the group's: %+v", v)
+	}
+	g.persist(ctx)
+	if got := kv.tokens(t, "aisa/state/groups/retail-prod/2026-10"); got != 100 {
+		t.Errorf("persisted group total = %d, want 100", got)
+	}
+
+	// A restart with an empty Redis: the group's month is read back, and the consumers' load
+	// does not take the group's total for a consumer's.
+	c, g, _ = start()
+	if v := g.Check(ctx, "retail-prod", "cloud-large"); v.Outcome != Exhausted || v.Used != 100 {
+		t.Errorf("group after a restart: %+v", v)
+	}
+	if v := c.Check(ctx, "chat-ui", "cloud-large"); v.Used != 5 {
+		t.Errorf("consumer after a restart: %+v", v)
+	}
+	if _, ok := c.persisted["groups"]; ok {
+		t.Errorf("the consumers' load read a group's total: %v", c.persisted)
+	}
+}

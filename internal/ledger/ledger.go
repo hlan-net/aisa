@@ -40,6 +40,8 @@ type Handler struct {
 	dedup     *Dedup
 	charger   Charger
 	budget    Charger
+	group     Charger
+	groupOf   func(consumer string) string
 	provider  ProviderCharger
 	pricer    Pricer
 	estimator *Estimator
@@ -59,6 +61,11 @@ type Options struct {
 	// Budget counts the tokens used on priced models towards the consumer's monthly budget;
 	// budgets.Monthly implements it. When nil, budgets are not charged.
 	Budget Charger
+	// Group counts the tokens used on priced models towards the monthly budget of the group
+	// GroupOf names for the consumer when the event arrives; budgets.Monthly implements it.
+	// When either is nil, group budgets are not charged.
+	Group   Charger
+	GroupOf func(consumer string) string
 	// Provider counts every request's tokens towards the budget of the provider key that
 	// served it; budgets.Ceiling implements it. When nil, provider budgets are not charged.
 	Provider ProviderCharger
@@ -77,6 +84,8 @@ func New(m *metrics.Metrics, dedup *Dedup, charger Charger, log *slog.Logger, op
 		dedup:     dedup,
 		charger:   charger,
 		budget:    opts.Budget,
+		group:     opts.Group,
+		groupOf:   opts.GroupOf,
 		provider:  opts.Provider,
 		pricer:    opts.Pricer,
 		estimator: NewEstimator(opts.EstimateDefaultTokens),
@@ -111,6 +120,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	b := batch{
 		charges:         map[charge]int64{},
 		budgetCharges:   map[charge]int64{},
+		groupCharges:    map[charge]int64{},
 		providerCharges: map[providerCharge]int64{},
 		firstIndex:      -1,
 	}
@@ -119,6 +129,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	h.chargeAll(r.Context(), h.charger, b.charges, "quota")
 	h.chargeAll(r.Context(), h.budget, b.budgetCharges, "budget")
+	h.chargeAll(r.Context(), h.group, b.groupCharges, "group budget")
 	h.chargeProviders(r.Context(), b.providerCharges)
 
 	if b.rejected > 0 {
@@ -176,6 +187,9 @@ type batch struct {
 	// budgetCharges are those of priced models: the budgets bound the use of priced models
 	// only, so their tokens are charged to both.
 	budgetCharges map[charge]int64
+	// groupCharges are those of budgetCharges by the consumer's group instead, for the group
+	// budgets.
+	groupCharges map[charge]int64
 	// providerCharges count every request through a key, by the model and the backend that
 	// answered; a fail-open request, without a consumer, went through a key too.
 	providerCharges map[providerCharge]int64
@@ -215,6 +229,10 @@ func (h *Handler) take(b *batch, i int, p Parsed) {
 		b.charges[key] = quotas.AddTokens(b.charges[key], tokens)
 		if h.paid(ev.Model) {
 			b.budgetCharges[key] = quotas.AddTokens(b.budgetCharges[key], tokens)
+			if group := h.groupOfConsumer(ev.Consumer); group != "" {
+				gk := charge{group, minute}
+				b.groupCharges[gk] = quotas.AddTokens(b.groupCharges[gk], tokens)
+			}
 		}
 	}
 	if h.provider != nil {
@@ -232,6 +250,15 @@ func (h *Handler) eventTime(ev Event) time.Time {
 		return t
 	}
 	return now
+}
+
+// groupOfConsumer is the group a consumer is in now, "" when it is in none or group budgets
+// are off.
+func (h *Handler) groupOfConsumer(consumer string) string {
+	if h.group == nil || h.groupOf == nil {
+		return ""
+	}
+	return h.groupOf(consumer)
 }
 
 // chargeProviders counts the tokens of a batch towards the provider budgets, as chargeAll does

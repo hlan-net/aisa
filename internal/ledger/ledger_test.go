@@ -653,3 +653,41 @@ func TestHandlerChargesProviders(t *testing.T) {
 		t.Errorf("quota charges = %v, want %v", quota.charges, wantQuota)
 	}
 }
+
+// The tokens of a group's consumers on priced models are charged to the group they are in when
+// the event arrives, added up across consumers; a consumer in no group charges none (#153).
+func TestHandlerChargesGroups(t *testing.T) {
+	m := metrics.New("test")
+	quota := &fakeCharger{charges: map[string]int64{}}
+	group := &fakeCharger{charges: map[string]int64{}}
+	groups := map[string]string{"chat-ui": "retail-prod", "batch-jobs": "retail-prod"}
+	h := New(m, NewDedup(100, 5*time.Minute), quota, slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Options{Pricer: pricedModels{}, Group: group, GroupOf: func(c string) string { return groups[c] }})
+	h.now = func() time.Time { return time.Date(2026, 10, 21, 12, 30, 20, 0, time.UTC) }
+
+	body := `[
+		{"request_id": "a", "consumer": "chat-ui", "model": "cloud-large", "status": 200, "prompt_tokens": 10, "completion_tokens": 5, "ts": "2026-10-21T12:00:10Z"},
+		{"request_id": "b", "consumer": "batch-jobs", "model": "cloud-large", "status": 200, "prompt_tokens": 20, "ts": "2026-10-21T12:00:40Z"},
+		{"request_id": "c", "consumer": "chat-ui", "model": "qwen3", "status": 200, "prompt_tokens": 100, "ts": "2026-10-21T12:00:20Z"},
+		{"request_id": "d", "consumer": "news", "model": "cloud-large", "status": 200, "prompt_tokens": 7, "ts": "2026-10-21T12:00:30Z"}
+	]`
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/usage", strings.NewReader(body)))
+	if rec.Code != 200 {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body)
+	}
+	want := map[string]int64{"retail-prod@12:00:00": 35}
+	if !maps.Equal(group.charges, want) {
+		t.Errorf("group charges = %v, want %v", group.charges, want)
+	}
+
+	// Without GroupOf, nothing is charged to the groups.
+	none := &fakeCharger{charges: map[string]int64{}}
+	h = New(m, NewDedup(100, 5*time.Minute), quota, slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Options{Pricer: pricedModels{}, Group: none})
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/usage", strings.NewReader(`[{"request_id": "e", "consumer": "chat-ui", "model": "cloud-large", "status": 200, "prompt_tokens": 1}]`)))
+	if none.calls != 0 {
+		t.Errorf("charged %v without GroupOf", none.charges)
+	}
+}

@@ -62,6 +62,9 @@ type Options struct {
 	RetryMin, RetryMax time.Duration
 	// OnLoad is called after every load, when set.
 	OnLoad func(LoadStats)
+	// Reserved are names that cannot have a budget in this set, such as the folders of the
+	// other sets under the consumers' prefix: a value at one of them is invalid.
+	Reserved []string
 }
 
 // Budgets holds the consumers' budgets, kept up to date with the source.
@@ -145,6 +148,19 @@ func (b *Budgets) apply(pairs []consul.Pair) {
 		return strings.Contains(strings.TrimSuffix(p.Key, "/"), "/")
 	})
 	valid, invalid, names := consul.ParseEntries(pairs, parseBudget)
+	for _, name := range b.opts.Reserved {
+		_, isValid := valid[name]
+		_, isInvalid := invalid[name]
+		if !isValid && !isInvalid {
+			continue
+		}
+		delete(valid, name)
+		invalid[name] = fmt.Errorf("%q is reserved and cannot have a budget", name)
+		if !isInvalid {
+			names = append(names, name)
+			slices.Sort(names)
+		}
+	}
 	for _, name := range names {
 		// The consumer is denied with 503 on priced models until the budget is fixed.
 		b.log.Error("invalid budget", "consumer", name, "error", invalid[name])

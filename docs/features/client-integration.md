@@ -192,7 +192,7 @@ AISA automatically rotates consumer API keys on a configured schedule (default: 
 Every inference response from the proxy includes headers for tracing and client-side rate/budget awareness:
 
 - `X-Aisa-Request-Id`: The proxy-generated request ID (sent on every response, including errors and fail-open responses), matching `request_id` in AISA access logs and usage events.
-- `X-Aisa-Budget-Remaining`: Remaining tokens in the consumer's monthly budget (when the consumer has a budget).
+- `X-Aisa-Budget-Remaining`: Remaining tokens in the consumer's monthly budget (when the consumer has a budget), or in the budget the holder set for a group of applications it belongs to, whichever is smaller.
 - `X-Aisa-Quota-Remaining`: Remaining tokens in the consumer's sliding quota window (when quotas are enabled and Redis answered).
 - `X-Aisa-Quota-Reset`: Whole seconds until the oldest usage in the current sliding window expires (`0` when the window is empty; omitted when quotas are disabled or Redis failed open).
 - `X-Aisa-Key-Deprecated`: Only when the request was made with a key that has been replaced: the time, RFC 3339 in UTC, when that key stops working (see [Key Rotation](#key-rotation-grace-period--volume-mounts)).
@@ -213,7 +213,7 @@ curl -s -H "Authorization: Bearer $AISA_API_KEY" "$AISA_BASE_URL/aisa/limits"
 }
 ```
 
-- The numbers are those an inference response would carry in its headers at that moment: `quota.remaining` and `quota.reset_seconds` are `X-Aisa-Quota-Remaining` and `X-Aisa-Quota-Reset`, `budget.remaining` is `X-Aisa-Budget-Remaining`. A used-up quota or budget is answered with `remaining: 0`, not with an error.
+- The numbers are those an inference response would carry in its headers at that moment: `quota.remaining` and `quota.reset_seconds` are `X-Aisa-Quota-Remaining` and `X-Aisa-Quota-Reset`, `budget.remaining` is `X-Aisa-Budget-Remaining`, except that the header can be lower when the holder has given a group of applications this one belongs to a budget with less left: the answer has the application's own budget only. A used-up quota or budget is answered with `remaining: 0`, not with an error.
 - `quota.reset_seconds`, like `X-Aisa-Quota-Reset`, is when the window starts to free up: the oldest usage in it expires, which does not always free enough. With `remaining: 0`, a request may still be refused after it; the `Retry-After` of a 429 is what says when to retry.
 - `quota` is `null` when the holder runs aisa without quotas, or aisa could not read the usage at that moment. `budget` is `null` when the consumer has no budget. `period` is the calendar month the budget counts; `on_exhausted` says what happens when it is used up (`reject` or `downgrade`).
 - The request uses no tokens and counts against no quota. The holder sees how often it is called, so poll it when the answer can change what you do, not in a tight loop.
@@ -415,6 +415,7 @@ Every error is an OpenAI-style body, `{"error": {"message": …, "type": …, "c
 | **413** | `invalid_request_error` / `request_too_large` | aisa | The body is too large for aisa to find the model in it (the proxy normally spares aisa the body) | Make the request smaller |
 | **429** | `tokens` / `rate_limit_exceeded` | aisa | The consumer's hourly token quota is used up | Wait for `Retry-After` seconds; or ask for a larger quota profile |
 | **429** | `insufficient_quota` / `budget_exhausted` | aisa | The consumer's monthly token budget on priced models is used up, and its budget says `reject` | Use a free model, or wait for the next month; ask the holder for a larger budget or a downgrade |
+| **429** | `insufficient_quota` / `group_budget_exhausted` | aisa | The holder's monthly budget for a group of applications this one belongs to (a business area, an environment) is used up on priced models, whatever is left of its own | Use a free model, or wait for the next month; the holder decides |
 | **429** | `insufficient_quota` / `provider_budget_exhausted` | aisa | The holder's monthly budget for the provider account that serves the model is used up, for every consumer | Use a model of another provider or a local one; the holder decides |
 | **429** | `provider_rate_limited` | proxy | The provider limits the gateway's account | Back off with jitter and retry |
 | **431** | `invalid_request_error` | proxy | The request has more headers than the proxy reads | Send fewer headers |
@@ -439,7 +440,7 @@ Sample 429 quota error response, with `Retry-After: 142`:
 }
 ```
 
-A consumer with a monthly budget sees `X-Aisa-Budget-Remaining` on every answer: the tokens it may still use this month on priced models, 0 when none are left. The budget bounds priced models only; a free local model is always served, subject to the hourly quota. When the budget is used up, the holder's choice for the consumer decides: `reject`, a 429 as above, or `downgrade`, in which case the request is served by the budget's local model instead, and the answer's `model` field names it. An application that must know which model answered reads that field, not the one it asked for.
+A consumer with a monthly budget sees `X-Aisa-Budget-Remaining` on every answer: the tokens it may still use this month on priced models, 0 when none are left. When the holder has also given a budget to a group of applications it belongs to, the header is the smaller of the two, so it is still what the application may use. The budget bounds priced models only; a free local model is always served, subject to the hourly quota. When the budget is used up, the holder's choice for the consumer decides: `reject`, a 429 as above, or `downgrade`, in which case the request is served by the budget's local model instead, and the answer's `model` field names it. An application that must know which model answered reads that field, not the one it asked for.
 
 ### Timeouts & Streaming (`stream: true`)
 

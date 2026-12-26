@@ -33,7 +33,8 @@ POST /v1/decide            (GET is accepted too, for gateways that cannot send a
        X-Forwarded-Uri / -Method / -Host   the original request, where the gateway sends them
   out: 200 + headers   X-Aisa-Consumer: batch-jobs
                        X-Aisa-Model: qwen3              (possibly rewritten: an alias resolved, or a budget downgrade)
-                       X-Aisa-Budget-Remaining: 1200000  (tokens; only when the consumer has a budget)
+                       X-Aisa-Budget-Remaining: 1200000  (tokens; only when the consumer has a budget or its group has one:
+                                                         the smaller of what remains of the two)
                          The unit was a currency amount until 2026-10. No release of aisa has sent
                          the header, only the dev stub, so v1 is corrected instead of versioned.
                        X-Aisa-Quota-Remaining: 200000   (tokens left in the sliding window; only when quotas are enabled and Redis answered)
@@ -49,7 +50,8 @@ POST /v1/decide            (GET is accepted too, for gateways that cannot send a
        413 no model in the header, and the body is larger than 16 MiB
        429 quota exhausted (rate_limit_exceeded), with Retry-After in seconds; or the monthly
            budget exhausted on a priced model (budget_exhausted, type insufficient_quota), or
-           the budget of a provider account that serves the model (provider_budget_exhausted),
+           the budget of the consumer's group (group_budget_exhausted), or the budget of a
+           provider account that serves the model (provider_budget_exhausted),
            without Retry-After: the month decides
        503 aisa cannot verify credentials: its consumers could not be read from Vault recently
            enough; or it cannot know the consumer's token quota or budget: its quota profile or
@@ -95,7 +97,7 @@ proxy:   GET /v1/limits             on aisa
        (errors carry the OpenAI-style JSON error body of the decision)
 ```
 
-- The numbers are the ones the decision's headers carry at that moment: `quota.remaining` is `X-Aisa-Quota-Remaining`, `quota.reset_seconds` is `X-Aisa-Quota-Reset`, `budget.remaining` is `X-Aisa-Budget-Remaining`. `spent` is what the consumer has used of the budget in `period`, the calendar month in aisa's time zone. A used-up quota or budget is still answered with 200 and `remaining: 0`.
+- The numbers are the ones the decision's headers carry at that moment: `quota.remaining` is `X-Aisa-Quota-Remaining`, `quota.reset_seconds` is `X-Aisa-Quota-Reset`, `budget.remaining` is `X-Aisa-Budget-Remaining` for a consumer in no group with a budget; for one in such a group the header is the smaller of `budget.remaining` and what remains of the group's, so it can be lower. `spent` is what the consumer has used of the budget in `period`, the calendar month in aisa's time zone. A used-up quota or budget is still answered with 200 and `remaining: 0`.
 - `quota.reset_seconds`, like `X-Aisa-Quota-Reset`, is when the window starts to free up: the oldest usage leaves it, not necessarily enough of it. With `remaining: 0` a request may still be refused after it; when to retry is what the `Retry-After` of a 429 says.
 - `quota` is `null` when quotas are off or Redis did not answer, the cases in which the decision sends no quota headers. `budget` is `null` when the consumer has no budget. Nothing of a group's or a provider account's budget is in the answer: those are the holder's.
 - The `aisa` segment keeps the client's path out of the way of anything an OpenAI-compatible API may define.
@@ -243,8 +245,9 @@ aisa exports its own normalized metrics, so the dashboards and alerts work with 
 | `aisa_tokens_total` | consumer, model, backend, direction (`prompt`/`completion`) |
 | `aisa_cost_total` | consumer, model, currency |
 | `aisa_budget_limit`, `aisa_budget_spent` | consumer, period |
+| `aisa_group_budget_limit`, `aisa_group_budget_spent` | group, period: a group's budget and what its consumers have used of it, on priced models ([#153](https://github.com/hlan-net/aisa/issues/153)) |
 | `aisa_latency_seconds`, `aisa_ttft_seconds` (histograms) | model, backend |
-| `aisa_decisions_total` | consumer, result (`allow`/`deny_auth`/`invalid`/`no_quota`/`unavailable`/`deny_quota`/`deny_budget`/`deny_provider_budget`/`downgrade`); a rejected credential and a 503 before the credential is checked count under the consumer `unknown` |
+| `aisa_decisions_total` | consumer, result (`allow`/`deny_auth`/`invalid`/`no_quota`/`unavailable`/`deny_quota`/`deny_budget`/`deny_group_budget`/`deny_provider_budget`/`downgrade`); a rejected credential and a 503 before the credential is checked count under the consumer `unknown` |
 | `aisa_limits_requests_total` | consumer, result (`ok`/`deny_auth`/`no_quota`/`unavailable`): a consumer's requests for [its own limits](#a-consumers-own-limits), which use no tokens; a rejected credential counts under the consumer `unknown` |
 | `aisa_deprecated_key_requests_total` | consumer: allowed requests made with a key that has been replaced and stops working when its grace period ends, the requests that carried `X-Aisa-Key-Deprecated`; the holder sees which application has not picked up its new key |
 | `aisa_decide_duration_seconds` (histogram) | result, as in `aisa_decisions_total`: the time aisa took to answer `/v1/decide`, without the network to and from the gateway |
