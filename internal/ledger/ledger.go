@@ -389,6 +389,30 @@ func (h *Handler) recordEvent(ev Event, group string) int64 {
 		h.estimator.Observe(consumer, ev.Model, tokens)
 	}
 
+	h.addTokensAndCost(ev, consumer, group)
+
+	if ev.LatencyMS > 0 {
+		h.metrics.Latency.WithLabelValues(ev.Model, ev.Backend).Observe(float64(ev.LatencyMS) / 1000.0)
+	}
+	if ev.TTFTMS > 0 {
+		h.metrics.TTFT.WithLabelValues(ev.Model, ev.Backend).Observe(float64(ev.TTFTMS) / 1000.0)
+	}
+
+	h.log.Debug("usage event recorded",
+		"consumer", consumer,
+		"model", ev.Model,
+		"backend", ev.Backend,
+		"status", ev.Status,
+		"prompt_tokens", ev.PromptTokens,
+		"completion_tokens", ev.CompletionTokens,
+		"request_id", ev.RequestID,
+	)
+	return tokens
+}
+
+// addTokensAndCost adds an event's reported tokens to aisa_tokens_total and their cost to
+// aisa_cost_total, and both to the group's own metrics when group is not empty (#154).
+func (h *Handler) addTokensAndCost(ev Event, consumer, group string) {
 	if ev.PromptTokens > 0 {
 		h.metrics.Tokens.WithLabelValues(consumer, ev.Model, ev.Backend, metrics.DirectionPrompt).Add(float64(ev.PromptTokens))
 		if group != "" {
@@ -410,24 +434,6 @@ func (h *Handler) recordEvent(ev Event, group string) int64 {
 			}
 		}
 	}
-
-	if ev.LatencyMS > 0 {
-		h.metrics.Latency.WithLabelValues(ev.Model, ev.Backend).Observe(float64(ev.LatencyMS) / 1000.0)
-	}
-	if ev.TTFTMS > 0 {
-		h.metrics.TTFT.WithLabelValues(ev.Model, ev.Backend).Observe(float64(ev.TTFTMS) / 1000.0)
-	}
-
-	h.log.Debug("usage event recorded",
-		"consumer", consumer,
-		"model", ev.Model,
-		"backend", ev.Backend,
-		"status", ev.Status,
-		"prompt_tokens", ev.PromptTokens,
-		"completion_tokens", ev.CompletionTokens,
-		"request_id", ev.RequestID,
-	)
-	return tokens
 }
 
 // usageMissing reports whether ev is a successful response without token counts. The contract
