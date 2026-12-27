@@ -140,8 +140,18 @@ variable "consumers" {
     namespace     = optional(string)
     secret        = optional(string)
     default_model = optional(string)
+    group         = optional(string)
   }))
   default = {}
+
+  validation {
+    condition = alltrue([
+      for c in values(var.consumers) : c.group == null || (
+        can(regex("^[A-Za-z0-9][A-Za-z0-9._-]*$", c.group)) && length(c.group) <= 253 && c.group != "unknown"
+      )
+    ])
+    error_message = "consumers group must be a valid name, as a consumer's: ASCII letters, digits, '.', '_' and '-', starting with a letter or a digit, at most 253 characters, and not \"unknown\"."
+  }
 }
 
 variable "models" {
@@ -212,6 +222,38 @@ variable "provider_budgets" {
       )
     ])
     error_message = "provider_budgets require whole monthly_tokens >= 0, 0 < soft_ratio <= 1, on_exhausted in [\"reject\", \"downgrade\"], and non-empty downgrade_to when on_exhausted == \"downgrade\"."
+  }
+}
+
+variable "group_budgets" {
+  description = "Monthly token budgets of groups of consumers stored at <consul_kv_prefix>/budgets/groups/<group>; a consumer is in the group its declaration names."
+  type = map(object({
+    monthly_tokens = number
+    soft_ratio     = optional(number, 0.8)
+    on_exhausted   = optional(string, "reject")
+    downgrade_to   = optional(string)
+  }))
+  default = {}
+
+  validation {
+    condition = alltrue([
+      for g in keys(var.group_budgets) : can(regex("^[A-Za-z0-9][A-Za-z0-9._-]*$", g)) && length(g) <= 253 && g != "unknown"
+    ])
+    error_message = "group_budgets keys must be valid group names: ASCII letters, digits, '.', '_' and '-', starting with a letter or a digit, at most 253 characters, and not \"unknown\"."
+  }
+
+  validation {
+    condition = alltrue([
+      for b in values(var.group_budgets) : (
+        b.monthly_tokens >= 0 &&
+        floor(b.monthly_tokens) == b.monthly_tokens &&
+        b.soft_ratio > 0 &&
+        b.soft_ratio <= 1 &&
+        contains(["reject", "downgrade"], trimspace(b.on_exhausted)) &&
+        (trimspace(b.on_exhausted) != "downgrade" || (b.downgrade_to != null && trimspace(b.downgrade_to) != ""))
+      )
+    ])
+    error_message = "group_budgets require whole monthly_tokens >= 0, 0 < soft_ratio <= 1, on_exhausted in [\"reject\", \"downgrade\"], and non-empty downgrade_to when on_exhausted == \"downgrade\"."
   }
 }
 
