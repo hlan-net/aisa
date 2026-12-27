@@ -236,7 +236,10 @@ async function reloadBudgets() {
 function showBudgetDialog(target, b) {
   budgetTarget = target;
   const isNew = target.kind === 'group' && !target.name;
-  document.getElementById('budget-consumer').textContent = isNew ? 'new group' : (target.kind === 'group' ? `group ${target.name}` : target.name);
+  let title = target.name;
+  if (isNew) title = 'new group';
+  else if (target.kind === 'group') title = `group ${target.name}`;
+  document.getElementById('budget-consumer').textContent = title;
   document.getElementById('form-budget').reset();
   document.getElementById('budget-group-container').classList.toggle('hidden', !isNew);
   document.getElementById('budget-group').required = isNew;
