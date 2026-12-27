@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 
@@ -15,15 +16,21 @@ import (
 
 const pathBudgets = "/budgets/"
 
-// UsageReporter reports a consumer's tokens in the current month; budgets.Monthly implements it.
+// reservedBudgetNames are the folders below aisa/budgets/: the provider accounts' and the groups'
+// budgets. A budget under one of these names would not be a consumer's, and aisa refuses it.
+var reservedBudgetNames = []string{"providers", "groups"}
+
+// UsageReporter reports the tokens a budget's holder (a consumer, a group) used in the current
+// month; budgets.Monthly implements it.
 type UsageReporter interface {
-	Usage(ctx context.Context, consumer string) (period string, used int64)
+	Usage(ctx context.Context, name string) (period string, used int64)
 }
 
-// BudgetItem is a consumer's monthly budget, aisa/budgets/<consumer> in Consul KV, with the
-// month's use when aisa counts it.
+// BudgetItem is a monthly budget, a consumer's at aisa/budgets/<consumer> or a group's at
+// aisa/budgets/groups/<group> in Consul KV, with the month's use when aisa counts it. Consumer
+// is empty in a group's.
 type BudgetItem struct {
-	Consumer      string  `json:"consumer"`
+	Consumer      string  `json:"consumer,omitempty"`
 	Status        string  `json:"status"` // ready, invalid
 	Error         string  `json:"error,omitempty"`
 	MonthlyTokens int64   `json:"monthly_tokens"`
@@ -47,14 +54,21 @@ type BudgetUsageItem struct {
 	Exhausted bool `json:"exhausted"`
 }
 
-// budgetItem reads a budget's value as the budgets loader does, and adds the month's use.
+// budgetItem reads a consumer's budget as the budgets loader does, and adds the month's use.
 func (h *Handler) budgetItem(ctx context.Context, consumer string, value []byte) BudgetItem {
+	item := readBudgetItem(ctx, h.opts.Budgets, consumer, value)
+	item.Consumer = consumer
+	return item
+}
+
+// readBudgetItem reads the budget of name as the budgets loader does, and adds the month's use
+// that usage reports; usage is nil when aisa counts no budgets.
+func readBudgetItem(ctx context.Context, usage UsageReporter, name string, value []byte) BudgetItem {
 	bud, err := budgets.Parse(value)
 	if err != nil {
-		return BudgetItem{Consumer: consumer, Status: "invalid", Error: err.Error()}
+		return BudgetItem{Status: "invalid", Error: err.Error()}
 	}
 	item := BudgetItem{
-		Consumer:      consumer,
 		Status:        "ready",
 		MonthlyTokens: bud.MonthlyTokens,
 		SoftRatio:     bud.SoftRatio,
@@ -62,8 +76,8 @@ func (h *Handler) budgetItem(ctx context.Context, consumer string, value []byte)
 		DowngradeTo:   bud.DowngradeTo,
 		SoftLimit:     int64(math.Ceil(float64(bud.MonthlyTokens) * bud.SoftRatio)),
 	}
-	if h.opts.Budgets != nil {
-		period, used := h.opts.Budgets.Usage(ctx, consumer)
+	if usage != nil {
+		period, used := usage.Usage(ctx, name)
 		item.Usage = &BudgetUsageItem{
 			Period:    period,
 			Used:      used,
@@ -156,14 +170,12 @@ func (h *Handler) putBudget(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
+	if slices.Contains(reservedBudgetNames, name) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("%q is reserved and cannot have a budget", name))
 		return
 	}
-	bud, err := budgets.Parse(body)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid budget: "+err.Error())
+	bud, ok := readBudgetBody(w, r)
+	if !ok {
 		return
 	}
 	declared, err := h.lookup(ctx, h.opts.ConsulPrefix+pathConsumers+name)
@@ -183,6 +195,22 @@ func (h *Handler) putBudget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, h.budgetItem(ctx, name, value))
+}
+
+// readBudgetBody reads a budget from the request's body, validated as aisa validates it when it
+// reads the budgets, or writes the error and returns false.
+func readBudgetBody(w http.ResponseWriter, r *http.Request) (budgets.Budget, bool) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
+		return budgets.Budget{}, false
+	}
+	bud, err := budgets.Parse(body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid budget: "+err.Error())
+		return budgets.Budget{}, false
+	}
+	return bud, true
 }
 
 func (h *Handler) deleteBudget(w http.ResponseWriter, r *http.Request) {

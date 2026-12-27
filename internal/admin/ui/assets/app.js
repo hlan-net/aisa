@@ -30,6 +30,8 @@ function setupActionDelegation() {
     else if (action === 'delete-consumer') void deleteConsumer(name);
     else if (action === 'delete-quota') void deleteQuota(name);
     else if (action === 'edit-budget') openBudget(name);
+    else if (action === 'edit-group') openGroup(name);
+    else if (action === 'edit-group-budget') openGroupBudget(name);
   });
 }
 
@@ -42,6 +44,7 @@ function setupTabs() {
       // Refresh data on tab switch
       if (tab.dataset.tab === 'overview') void loadOverview();
       if (tab.dataset.tab === 'consumers') void loadConsumers();
+      if (tab.dataset.tab === 'groups') void loadGroups();
       if (tab.dataset.tab === 'quotas') void loadQuotas();
       if (tab.dataset.tab === 'backends') void loadBackends();
       if (tab.dataset.tab === 'docs') void loadDocs();
@@ -150,6 +153,8 @@ async function loadConsumers() {
       api('/budgets').catch(() => [])
     ]);
     budgetsByConsumer = Object.fromEntries(budgetList.map(b => [b.consumer, b]));
+    consumersByName = Object.fromEntries(consumers.map(c => [c.name, c]));
+    fillGroupNames(consumers.map(c => c.group));
 
     // Populate quota dropdown in consumer modal
     const quotaSelect = document.getElementById('consumer-quota');
@@ -157,7 +162,7 @@ async function loadConsumers() {
       quotas.map(q => `<option value="${escapeHTML(q.name)}">${escapeHTML(q.name)} (${formatTokens(q.tokens_per_hour)}/h)</option>`).join('');
 
     if (consumers.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="8" class="text-center" style="color:var(--text-muted); padding:24px;">No consumers declared.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="9" class="text-center" style="color:var(--text-muted); padding:24px;">No consumers declared.</td></tr>';
       return;
     }
 
@@ -165,12 +170,14 @@ async function loadConsumers() {
       <tr>
         <td><strong>${escapeHTML(c.name)}</strong></td>
         <td>${c.quota_profile ? `<span class="badge badge-accent">${escapeHTML(c.quota_profile)}</span>` : '<span style="color:var(--text-muted)">None</span>'}</td>
+        <td>${renderModel(c.group)}</td>
         <td>${renderModel(c.default_model)}</td>
         <td>${renderBudget(budgetsByConsumer[c.name])}</td>
         <td>${c.namespace ? `${escapeHTML(c.namespace)} / <code>${escapeHTML(c.secret)}</code>` : '<span style="color:var(--text-muted)">-</span>'}</td>
         <td>${c.has_key ? '<span class="badge badge-ready">Key Present</span>' : '<span class="badge badge-warning">Missing Hash</span>'}</td>
         <td>${renderStatusBadge(c.status)}</td>
         <td class="text-right">
+          ${c.status !== 'undeclared' ? `<button class="btn btn-outline" style="padding:3px 8px; font-size:11px;" data-action="edit-group" data-name="${escapeHTML(c.name)}">Group</button>` : ''}
           ${c.status !== 'undeclared' ? `<button class="btn btn-outline" style="padding:3px 8px; font-size:11px;" data-action="edit-budget" data-name="${escapeHTML(c.name)}">Budget</button>` : ''}
           ${!c.namespace ? `<button class="btn btn-outline" style="padding:3px 8px; font-size:11px;" data-action="rotate-key" data-name="${escapeHTML(c.name)}">Rotate Key</button>` : ''}
           <button class="btn btn-danger" data-action="delete-consumer" data-name="${escapeHTML(c.name)}">Delete</button>
@@ -178,13 +185,18 @@ async function loadConsumers() {
       </tr>
     `).join('');
   } catch (err) {
-    tbody.innerHTML = `<tr><td colspan="8" class="text-center" style="color:var(--danger)">Failed to load consumers: ${escapeHTML(err.message)}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="9" class="text-center" style="color:var(--danger)">Failed to load consumers: ${escapeHTML(err.message)}</td></tr>`;
   }
 }
 
 // Budgets
 let budgetsByConsumer = {};
-let budgetConsumer = '';
+let consumersByName = {};
+let groupsByName = {};
+// budgetTarget is the budget the dialog edits: a consumer's, or a group's ('group' kind). A new
+// group's (isNew) is named in the dialog's group field, read on every save, so a name the server
+// refused can be corrected and saved again.
+let budgetTarget = { kind: 'consumer', name: '', isNew: false };
 
 // renderBudget shows a consumer's budget and this month's use of it in the consumers table.
 function renderBudget(b) {
@@ -200,10 +212,38 @@ function renderBudget(b) {
 }
 
 function openBudget(name) {
-  budgetConsumer = name;
-  const b = budgetsByConsumer[name];
-  document.getElementById('budget-consumer').textContent = name;
+  showBudgetDialog({ kind: 'consumer', name }, budgetsByConsumer[name]);
+}
+
+function openGroupBudget(name) {
+  showBudgetDialog({ kind: 'group', name }, groupsByName[name]?.budget);
+}
+
+// budgetPath is the API path of the budget the dialog edits.
+function budgetPath(name) {
+  const base = budgetTarget.kind === 'group' ? '/group-budgets/' : '/budgets/';
+  return base + encodeURIComponent(name);
+}
+
+function budgetLabel(name) {
+  return budgetTarget.kind === 'group' ? `group '${name}'` : `'${name}'`;
+}
+
+async function reloadBudgets() {
+  if (budgetTarget.kind === 'group') await loadGroups();
+  else await loadConsumers();
+}
+
+function showBudgetDialog(target, b) {
+  const isNew = target.kind === 'group' && !target.name;
+  budgetTarget = { ...target, isNew };
+  let title = target.name;
+  if (isNew) title = 'new group';
+  else if (target.kind === 'group') title = `group ${target.name}`;
+  document.getElementById('budget-consumer').textContent = title;
   document.getElementById('form-budget').reset();
+  document.getElementById('budget-group-container').classList.toggle('hidden', !isNew);
+  document.getElementById('budget-group').required = isNew;
   const valid = b?.status === 'ready';
   if (valid) {
     document.getElementById('budget-tokens').value = b.monthly_tokens;
@@ -213,12 +253,15 @@ function openBudget(name) {
   }
   toggleDowngradeInput();
   document.getElementById('budget-remove').classList.toggle('hidden', !b);
-  document.getElementById('budget-usage').innerHTML = renderBudgetUsage(b);
+  document.getElementById('budget-usage').innerHTML = isNew ? '' : renderBudgetUsage(b, target.kind);
   openModal('modal-budget');
 }
 
-function renderBudgetUsage(b) {
-  if (!b) return '<p class="section-desc">No budget: the consumer\'s use of priced models is not bounded by a month.</p>';
+function renderBudgetUsage(b, kind) {
+  if (!b) {
+    const whose = kind === 'group' ? 'the group\'s consumers\'' : 'the consumer\'s';
+    return `<p class="section-desc">No budget: ${whose} use of priced models is not bounded by a month.</p>`;
+  }
   if (b.status === 'invalid') return `<div class="key-warning">The stored budget cannot be read, so requests to priced models are refused with 503: ${escapeHTML(b.error)}</div>`;
   if (!b.usage) return '<p class="section-desc">aisa counts no budgets (no Redis), so the month\'s use is not known.</p>';
   const u = b.usage;
@@ -244,24 +287,98 @@ async function handleSaveBudget(e) {
   const body = { monthly_tokens: tokens, on_exhausted: onExhausted };
   if (soft !== '') body.soft_ratio = Number.parseFloat(soft);
   if (onExhausted === 'downgrade') body.downgrade_to = document.getElementById('budget-downgrade').value.trim();
+  const name = budgetTarget.isNew ? document.getElementById('budget-group').value.trim() : budgetTarget.name;
   try {
-    await api(`/budgets/${encodeURIComponent(budgetConsumer)}`, { method: 'PUT', body: JSON.stringify(body) });
+    await api(budgetPath(name), { method: 'PUT', body: JSON.stringify(body) });
     closeModal('modal-budget');
-    showToast(`Budget of '${budgetConsumer}' saved`, 'success');
-    await loadConsumers();
+    showToast(`Budget of ${budgetLabel(name)} saved`, 'success');
+    await reloadBudgets();
   } catch (_err) {
     // API error notification is handled in api()
   }
 }
 
 async function handleRemoveBudget() {
-  if (!confirm(`Remove the budget of '${budgetConsumer}'? Its use of priced models will no longer be bounded by a month.`)) {
+  if (!confirm(`Remove the budget of ${budgetLabel(budgetTarget.name)}? Its use of priced models will no longer be bounded by a month.`)) {
     return;
   }
   try {
-    await api(`/budgets/${encodeURIComponent(budgetConsumer)}`, { method: 'DELETE' });
+    await api(budgetPath(budgetTarget.name), { method: 'DELETE' });
     closeModal('modal-budget');
-    showToast(`Budget of '${budgetConsumer}' removed`, 'success');
+    showToast(`Budget of ${budgetLabel(budgetTarget.name)} removed`, 'success');
+    await reloadBudgets();
+  } catch (_err) {
+    // API error notification is handled in api()
+  }
+}
+
+// Groups
+async function loadGroups() {
+  const tbody = document.getElementById('groups-table-body');
+  try {
+    const groups = await api('/group-budgets');
+    groupsByName = Object.fromEntries(groups.map(g => [g.group, g]));
+    fillGroupNames(groups.map(g => g.group));
+    if (groups.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="7" class="text-center" style="color:var(--text-muted); padding:24px;">No groups: no consumer names one and none has a budget.</td></tr>';
+      return;
+    }
+    tbody.innerHTML = groups.map(g => `
+      <tr>
+        <td><strong>${escapeHTML(g.group)}</strong></td>
+        ${renderGroupBudgetCells(g.budget)}
+        <td>${g.consumers.length ? g.consumers.map(c => `<code>${escapeHTML(c)}</code>`).join(', ') : '<span style="color:var(--text-muted)">None</span>'}</td>
+        <td class="text-right">
+          <button class="btn btn-outline" style="padding:3px 8px; font-size:11px;" data-action="edit-group-budget" data-name="${escapeHTML(g.group)}">Budget</button>
+        </td>
+      </tr>
+    `).join('');
+  } catch (err) {
+    tbody.innerHTML = `<tr><td colspan="7" class="text-center" style="color:var(--danger)">Failed to load groups: ${escapeHTML(err.message)}</td></tr>`;
+  }
+}
+
+// renderGroupBudgetCells shows a group's budget, used, remaining and soft limit columns.
+function renderGroupBudgetCells(b) {
+  const muted = (text) => `<span style="color:var(--text-muted)">${text}</span>`;
+  if (!b) return `<td>${muted('None')}</td><td>${muted('-')}</td><td>${muted('-')}</td><td>${muted('-')}</td>`;
+  if (b.status === 'invalid') {
+    return `<td><span class="badge badge-danger" title="${escapeHTML(b.error)}">Invalid</span></td><td>${muted('-')}</td><td>${muted('-')}</td><td>${muted('-')}</td>`;
+  }
+  const limit = `<td><code>${formatTokens(b.monthly_tokens)} / month</code></td>`;
+  const soft = `<td><code>${formatTokens(b.soft_limit)}</code></td>`;
+  if (!b.usage) return `${limit}<td>${muted('Not counted')}</td><td>${muted('-')}</td>${soft}`;
+  const u = b.usage;
+  let badge = '';
+  if (u.exhausted) badge = ` <span class="badge badge-danger">${b.on_exhausted === 'downgrade' ? 'Downgraded' : 'Exhausted'}</span>`;
+  else if (u.soft) badge = ' <span class="badge badge-warning">Soft limit</span>';
+  return `${limit}<td><code>${formatTokens(u.used)}</code>${badge}</td><td><code>${formatTokens(u.remaining)}</code></td>${soft}`;
+}
+
+// fillGroupNames offers the groups known so far in the group fields.
+const knownGroups = new Set();
+function fillGroupNames(names) {
+  names.filter(Boolean).forEach(n => knownGroups.add(n));
+  document.getElementById('group-names').innerHTML = [...knownGroups].sort((a, b) => a.localeCompare(b))
+    .map(n => `<option value="${escapeHTML(n)}"></option>`).join('');
+}
+
+let groupConsumer = '';
+
+function openGroup(name) {
+  groupConsumer = name;
+  document.getElementById('group-consumer').textContent = name;
+  document.getElementById('group-name').value = consumersByName[name]?.group || '';
+  openModal('modal-group');
+}
+
+async function handleSaveGroup(e) {
+  e.preventDefault();
+  const group = document.getElementById('group-name').value.trim();
+  try {
+    await api(`/consumers/${encodeURIComponent(groupConsumer)}/group`, { method: 'PUT', body: JSON.stringify({ group }) });
+    closeModal('modal-group');
+    showToast(group ? `'${groupConsumer}' is in group '${group}'` : `'${groupConsumer}' is in no group`, 'success');
     await loadConsumers();
   } catch (_err) {
     // API error notification is handled in api()
@@ -286,7 +403,7 @@ function toggleCustomKeyInput() {
   }
 }
 
-// renderModel shows a default_model, of a consumer or of a quota profile.
+// renderModel shows a default_model, of a consumer or of a quota profile, or a consumer's group.
 function renderModel(model) {
   return model ? `<code>${escapeHTML(model)}</code>` : '<span style="color:var(--text-muted)">-</span>';
 }
@@ -298,6 +415,7 @@ async function handleCreateConsumer(e) {
   const ns = document.getElementById('consumer-namespace').value.trim();
   const sec = document.getElementById('consumer-secret').value.trim();
   const defaultModel = document.getElementById('consumer-default-model').value.trim();
+  const group = document.getElementById('consumer-group').value.trim();
   const genKey = document.getElementById('consumer-gen-key').checked;
   const customKey = document.getElementById('consumer-custom-key').value.trim();
 
@@ -310,6 +428,7 @@ async function handleCreateConsumer(e) {
         namespace: ns,
         secret: sec,
         default_model: defaultModel,
+        group,
         generate_key: genKey,
         custom_key: genKey ? '' : customKey
       })

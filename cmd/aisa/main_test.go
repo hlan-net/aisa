@@ -245,7 +245,7 @@ func TestAdminOptionsMetricsAddr(t *testing.T) {
 			if err != nil {
 				t.Fatalf("config: %v", err)
 			}
-			opts := adminOptions(cfg, nil)
+			opts := adminOptions(cfg, nil, nil)
 			if opts.MetricsAddr != want {
 				t.Errorf("MetricsAddr = %q, want %q", opts.MetricsAddr, want)
 			}

@@ -140,6 +140,7 @@ const (
 	pathQuotas              = "/quotas/"
 	errConsumerNameRequired = "consumer name is required"
 	errInvalidConsumerName  = "invalid consumer name"
+	errInvalidGroupName     = "invalid group name"
 	errQuotaNameRequired    = "quota profile name is required"
 	errConsulListPrefix     = "consul list: "
 )
@@ -261,6 +262,7 @@ type CreateConsumerRequest struct {
 	DefaultModel string `json:"default_model"`
 	GenerateKey  bool   `json:"generate_key"`
 	CustomKey    string `json:"custom_key"`
+	Group        string `json:"group"` // the group whose budget the consumer counts toward
 }
 
 // CreateConsumerResponse is returned on successful consumer creation.
@@ -278,6 +280,7 @@ func (req CreateConsumerRequest) trimmed() CreateConsumerRequest {
 	req.Namespace = strings.TrimSpace(req.Namespace)
 	req.Secret = strings.TrimSpace(req.Secret)
 	req.DefaultModel = strings.TrimSpace(req.DefaultModel)
+	req.Group = strings.TrimSpace(req.Group)
 	req.CustomKey = strings.TrimSpace(req.CustomKey)
 	return req
 }
@@ -290,6 +293,9 @@ func validateCreateConsumer(req CreateConsumerRequest) error {
 	}
 	if !isValidName(name) {
 		return errors.New(errInvalidConsumerName)
+	}
+	if req.Group != "" && !consumers.ValidName(req.Group) {
+		return errors.New(errInvalidGroupName)
 	}
 	if (req.Namespace == "") != (req.Secret == "") {
 		return errors.New("namespace and secret must be specified together")
@@ -314,6 +320,9 @@ func encodeConsumerDeclaration(req CreateConsumerRequest) ([]byte, error) {
 	}
 	if req.DefaultModel != "" {
 		decl["default_model"] = req.DefaultModel
+	}
+	if req.Group != "" {
+		decl["group"] = req.Group
 	}
 	return json.Marshal(decl)
 }
@@ -468,6 +477,7 @@ func (h *Handler) createConsumer(w http.ResponseWriter, r *http.Request) {
 			Namespace:    req.Namespace,
 			Secret:       req.Secret,
 			DefaultModel: req.DefaultModel,
+			Group:        req.Group,
 			HasKey:       hasKey,
 			Status:       "ready",
 		},
