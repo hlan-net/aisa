@@ -193,9 +193,10 @@ async function loadConsumers() {
 let budgetsByConsumer = {};
 let consumersByName = {};
 let groupsByName = {};
-// budgetTarget is the budget the dialog edits: a consumer's, or a group's ('group' kind); a group's
-// with no name is a new one, named in the dialog.
-let budgetTarget = { kind: 'consumer', name: '' };
+// budgetTarget is the budget the dialog edits: a consumer's, or a group's ('group' kind). A new
+// group's (isNew) is named in the dialog's group field, read on every save, so a name the server
+// refused can be corrected and saved again.
+let budgetTarget = { kind: 'consumer', name: '', isNew: false };
 
 // renderBudget shows a consumer's budget and this month's use of it in the consumers table.
 function renderBudget(b) {
@@ -219,13 +220,13 @@ function openGroupBudget(name) {
 }
 
 // budgetPath is the API path of the budget the dialog edits.
-function budgetPath() {
+function budgetPath(name) {
   const base = budgetTarget.kind === 'group' ? '/group-budgets/' : '/budgets/';
-  return base + encodeURIComponent(budgetTarget.name);
+  return base + encodeURIComponent(name);
 }
 
-function budgetLabel() {
-  return budgetTarget.kind === 'group' ? `group '${budgetTarget.name}'` : `'${budgetTarget.name}'`;
+function budgetLabel(name) {
+  return budgetTarget.kind === 'group' ? `group '${name}'` : `'${name}'`;
 }
 
 async function reloadBudgets() {
@@ -234,8 +235,8 @@ async function reloadBudgets() {
 }
 
 function showBudgetDialog(target, b) {
-  budgetTarget = target;
   const isNew = target.kind === 'group' && !target.name;
+  budgetTarget = { ...target, isNew };
   let title = target.name;
   if (isNew) title = 'new group';
   else if (target.kind === 'group') title = `group ${target.name}`;
@@ -286,13 +287,11 @@ async function handleSaveBudget(e) {
   const body = { monthly_tokens: tokens, on_exhausted: onExhausted };
   if (soft !== '') body.soft_ratio = Number.parseFloat(soft);
   if (onExhausted === 'downgrade') body.downgrade_to = document.getElementById('budget-downgrade').value.trim();
-  if (budgetTarget.kind === 'group' && !budgetTarget.name) {
-    budgetTarget.name = document.getElementById('budget-group').value.trim();
-  }
+  const name = budgetTarget.isNew ? document.getElementById('budget-group').value.trim() : budgetTarget.name;
   try {
-    await api(budgetPath(), { method: 'PUT', body: JSON.stringify(body) });
+    await api(budgetPath(name), { method: 'PUT', body: JSON.stringify(body) });
     closeModal('modal-budget');
-    showToast(`Budget of ${budgetLabel()} saved`, 'success');
+    showToast(`Budget of ${budgetLabel(name)} saved`, 'success');
     await reloadBudgets();
   } catch (_err) {
     // API error notification is handled in api()
@@ -300,13 +299,13 @@ async function handleSaveBudget(e) {
 }
 
 async function handleRemoveBudget() {
-  if (!confirm(`Remove the budget of ${budgetLabel()}? Its use of priced models will no longer be bounded by a month.`)) {
+  if (!confirm(`Remove the budget of ${budgetLabel(budgetTarget.name)}? Its use of priced models will no longer be bounded by a month.`)) {
     return;
   }
   try {
-    await api(budgetPath(), { method: 'DELETE' });
+    await api(budgetPath(budgetTarget.name), { method: 'DELETE' });
     closeModal('modal-budget');
-    showToast(`Budget of ${budgetLabel()} removed`, 'success');
+    showToast(`Budget of ${budgetLabel(budgetTarget.name)} removed`, 'success');
     await reloadBudgets();
   } catch (_err) {
     // API error notification is handled in api()
