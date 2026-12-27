@@ -180,6 +180,7 @@ func run(args []string) error {
 		provider        decide.ProviderChecker
 		providerCharger ledger.ProviderCharger
 		budgetUsage     admin.UsageReporter
+		groupUsage      admin.UsageReporter
 		profileLookup   kube.ProfileLookup
 		profiles        *quotas.Profiles
 	)
@@ -239,7 +240,7 @@ func run(args []string) error {
 		groupMonthly, groupSet := newGroupBudgets(cfg, cc, rdb, prices, m, log.With("component", "budgets"))
 		go groupSet.Run(ctx)
 		go groupMonthly.Run(ctx)
-		group, groupCharger = groupMonthly, groupMonthly
+		group, groupCharger, groupUsage = groupMonthly, groupMonthly, groupMonthly
 		checks = append(checks, server.Check{Name: "group_budgets", Probe: groupSet.Ready})
 
 		// The ceiling above the consumers (#33): a budget per provider key, applied through
@@ -254,7 +255,7 @@ func run(args []string) error {
 
 	var adminHandler http.Handler
 	if cfg.Admin.Enabled {
-		adminHandler = admin.New(cc, vc, m, log.With("component", "admin"), adminOptions(cfg, budgetUsage), checks...)
+		adminHandler = admin.New(cc, vc, m, log.With("component", "admin"), adminOptions(cfg, budgetUsage, groupUsage), checks...)
 	}
 
 	if cfg.Kubernetes.Enabled {
@@ -286,13 +287,14 @@ func run(args []string) error {
 // adminOptions are what the admin interface takes from the configuration. MetricsAddr is set
 // only when /metrics has an address of its own, which is how the page knows not to link to
 // /metrics on the address it is served from.
-func adminOptions(cfg config.Config, usage admin.UsageReporter) admin.Options {
+func adminOptions(cfg config.Config, usage, groupUsage admin.UsageReporter) admin.Options {
 	return admin.Options{
 		ConsulPrefix: cfg.Consul.Prefix,
 		VaultMount:   cfg.Vault.KVMount,
 		VaultPrefix:  cfg.Vault.Prefix,
 		Service:      backendService,
 		Budgets:      usage,
+		GroupBudgets: groupUsage,
 		MetricsAddr:  cfg.MetricsAddr,
 	}
 }

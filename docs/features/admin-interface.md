@@ -2,7 +2,7 @@
 
 ## Concept
 
-aisa provides an embedded Web UI and REST Administration API at `/admin` to inspect and manage consumers, quota profiles, the consumers' monthly budgets, backends, and models without requiring direct manipulation of Consul KV and Vault KV v2 storage paths.
+aisa provides an embedded Web UI and REST Administration API at `/admin` to inspect and manage consumers, quota profiles, the monthly budgets of the consumers and of their groups, backends, and models without requiring direct manipulation of Consul KV and Vault KV v2 storage paths.
 
 The administration interface follows aisa's core design principles:
 - **Consul and Vault remain the sources of truth**: the admin interface reads from and writes to Consul KV and Vault KV v2. It stores nothing in local process memory or separate databases.
@@ -43,8 +43,9 @@ Displays real-time system readiness checks (Vault connectivity, Consul declarati
 The link to aisa's raw metrics (`/metrics`) is offered only when aisa serves them on the address of the admin interface, which is the case when `AISA_METRICS_ADDR` is unset. With a metrics address of its own, as in every chart install (port 9090, Service `<release>-metrics`), the page names that address instead: whatever exposes the admin interface cannot be assumed to reach the metrics port.
 
 ### 2. Consumer Management
-- **List consumers**: Displays declared consumers in Consul KV (`aisa/consumers/<name>`), their assigned quota profile, default model, Kubernetes namespace and Secret binding, Vault key hash status, and synchronization state (`ready`, `missing_key`, `undeclared`, `invalid`).
-- **Create consumer**: Declares a consumer in Consul KV with optional quota profile, default model (`default_model`, written to the consumer's Secret), Kubernetes target Secret, and either automated key generation or custom key specification (minimum 16 characters). Key issuance is supported for standalone consumers; consumers bound to a Kubernetes Secret have their keys managed by Kubernetes reconciliation. Checks existence with check-and-set (CAS) and returns 409 Conflict if the consumer already exists.
+- **List consumers**: Displays declared consumers in Consul KV (`aisa/consumers/<name>`), their assigned quota profile, group, default model, Kubernetes namespace and Secret binding, Vault key hash status, and synchronization state (`ready`, `missing_key`, `undeclared`, `invalid`).
+- **Create consumer**: Declares a consumer in Consul KV with optional quota profile, group (`group`, whose budget the consumer counts toward), default model (`default_model`, written to the consumer's Secret), Kubernetes target Secret, and either automated key generation or custom key specification (minimum 16 characters). Key issuance is supported for standalone consumers; consumers bound to a Kubernetes Secret have their keys managed by Kubernetes reconciliation. Checks existence with check-and-set (CAS) and returns 409 Conflict if the consumer already exists.
+- **Change a consumer's group**: The consumer's Group button puts it in a group, moves it to another or, left empty, takes it out of its group. Only the declaration's `group` changes; its other fields are kept as they are. What the consumer used this month stays counted in the group it was in; from the change on, its use counts toward the new group.
 - **Rotate key**: Generates a new API key for standalone consumers, replaces the key hash in Vault with check-and-set concurrency protection, and reveals the plaintext key once. Refuses rotation for Kubernetes-managed consumers (handled via Secret reconciliation).
 - **Delete consumer**: Removes the declaration from Consul KV and permanently deletes the key metadata and versions from Vault KV v2.
 
@@ -57,6 +58,7 @@ The link to aisa's raw metrics (`/metrics`) is offered only when aisa serves the
 - **Show budgets**: The consumers table shows each consumer's monthly budget (`aisa/budgets/<name>` in Consul KV, [`quotas-and-budgets.md`](./quotas-and-budgets.md#budgets-v030)): this month's tokens of the budget, and a badge once the soft limit is reached or the budget is exhausted (`Downgraded` with `on_exhausted: downgrade`). A stored budget that aisa cannot read is shown as `Invalid`, with the reason; aisa denies that consumer's requests to priced models with 503 until it is fixed.
 - **Set, change or remove a budget**: The consumer's Budget button opens the budget with the month's use, what remains and the soft limit in tokens, and edits `monthly_tokens`, `soft_ratio`, `on_exhausted` and `downgrade_to`. A budget is validated as aisa validates it when it reads the budgets, so one that aisa would refuse cannot be saved. Only a declared consumer can be given a budget. The change applies to the next decisions within seconds, as a change in Consul does.
 - The month's use is the one the decision counts (the counter in Redis, or the copy in `aisa/state/` when Redis cannot be read). Without Redis aisa counts no budgets, and the budgets are shown without their use.
+- **Group budgets**: The Groups tab lists every group that has a budget (`aisa/budgets/groups/<group>`) or that a consumer names, with its monthly budget, this month's use, what remains, the soft limit and its consumers; a group that consumers name without a budget is listed with none. Its Budget button opens the same dialog as a consumer's, and `+ Group Budget` gives a budget to a group by name, also before any consumer is in it. A group's budget is validated as a consumer's is, and a group name as aisa validates it in a declaration ([`CONSUL.md`](../concepts/CONSUL.md#consumers-consul-kv)). Whoever reaches `/admin` can change every group: there is no permission per group yet.
 - The provider budgets (`aisa/budgets/providers/<key>`) are not shown or managed here yet.
 
 ### 5. Backends & Models Catalog
@@ -80,7 +82,7 @@ Returns system status, readiness probe states, and entity counts, and `metrics_a
 
 ### Consumers
 - `GET /admin/api/consumers`
-  Returns an array of consumers with their declaration and key status. An item has `group` when the consumer names one ([`CONSUL.md`](../concepts/CONSUL.md#consumers-consul-kv)); it is read-only here. A declaration whose `group` is not a valid name has the status `invalid`.
+  Returns an array of consumers with their declaration and key status. An item has `group` when the consumer names one ([`CONSUL.md`](../concepts/CONSUL.md#consumers-consul-kv)). A declaration whose `group` is not a valid name has the status `invalid`.
 - `POST /admin/api/consumers`
   Creates a consumer declaration in Consul and stores its key hash in Vault.
   Payload:
@@ -91,9 +93,11 @@ Returns system status, readiness probe states, and entity counts, and `metrics_a
     "namespace": "frontend",
     "secret": "aisa-token",
     "default_model": "qwen3",
+    "group": "retail-prod",
     "generate_key": true
   }
   ```
+  `group` is optional; a name aisa would refuse in a declaration is answered 400 (`invalid group name`).
   Response (201 Created):
   ```json
   {
@@ -107,6 +111,8 @@ Returns system status, readiness probe states, and entity counts, and `metrics_a
   ```
 - `POST /admin/api/consumers/{name}/rotate-key`
   Rotates the key for the given standalone consumer by replacing the key hash in Vault with check-and-set concurrency protection. Returns the newly generated plaintext key. Refuses rotation for Kubernetes-managed consumers.
+- `PUT /admin/api/consumers/{name}/group`
+  Sets the consumer's group, body `{"group": "retail-prod"}`; an empty `group` takes the consumer out of its group. Answers `{"name": "chat-app", "group": "retail-prod"}`; 400 for a group name aisa would refuse, 404 for a consumer that is not declared, and 409 for a declaration that is not a JSON object, which is left as it is. The declaration's other fields are kept as they are.
 - `DELETE /admin/api/consumers/{name}`
   Deletes the consumer declaration from Consul and removes its key from Vault.
 
@@ -130,7 +136,7 @@ Returns system status, readiness probe states, and entity counts, and `metrics_a
 
 ### Budgets
 - `GET /admin/api/budgets`
-  Lists the consumers' budgets, sorted by consumer; the provider budgets below `aisa/budgets/providers/` are not in it.
+  Lists the consumers' budgets, sorted by consumer; the provider and group budgets below `aisa/budgets/providers/` and `aisa/budgets/groups/` are not in it.
 - `GET /admin/api/budgets/{consumer}`
   Returns one consumer's budget; 404 when it has none.
   ```json
@@ -147,9 +153,36 @@ Returns system status, readiness probe states, and entity counts, and `metrics_a
   ```
   `usage` is absent when aisa counts no budgets (no Redis) and for a budget that cannot be read, which has `"status": "invalid"` and the reason in `error`. `exhausted` means the month's tokens are used up, so requests to priced models are rejected or downgraded; requests to free models are not bounded by the budget.
 - `PUT /admin/api/budgets/{consumer}`
-  Sets a declared consumer's budget (404 for a consumer that is not declared). The body is the budget's value in Consul KV ([`CONSUL.md`](../concepts/CONSUL.md)), such as `{"monthly_tokens": 5000000, "on_exhausted": "downgrade", "downgrade_to": "qwen3"}`; a budget aisa would refuse is answered 400 with the reason aisa would log (`invalid budget: on_exhausted is downgrade, but downgrade_to names no model`). It is stored with every field named, defaults filled in, and the response is the budget as `GET` returns it.
+  Sets a declared consumer's budget (404 for a consumer that is not declared; 400 for `providers` and `groups`, the folders of the other budgets, which cannot be a consumer's budget). The body is the budget's value in Consul KV ([`CONSUL.md`](../concepts/CONSUL.md)), such as `{"monthly_tokens": 5000000, "on_exhausted": "downgrade", "downgrade_to": "qwen3"}`; a budget aisa would refuse is answered 400 with the reason aisa would log (`invalid budget: on_exhausted is downgrade, but downgrade_to names no model`). It is stored with every field named, defaults filled in, and the response is the budget as `GET` returns it.
 - `DELETE /admin/api/budgets/{consumer}`
   Removes a consumer's budget; 404 when it has none.
+
+### Group budgets
+- `GET /admin/api/group-budgets`
+  Lists the groups, sorted by name: every group that has a budget in `aisa/budgets/groups/<group>` and every group that a consumer's declaration names, with its consumers (a declaration that aisa refuses puts its consumer in no group). `budget` is absent for a group without one, and is otherwise a budget as `GET /admin/api/budgets/{consumer}` returns it, without `consumer`, with the group's use this month:
+  ```json
+  [
+    {"group": "research", "consumers": ["notebook"]},
+    {
+      "group": "retail-prod",
+      "consumers": ["batch-jobs", "chat-ui"],
+      "budget": {
+        "status": "ready",
+        "monthly_tokens": 20000000,
+        "soft_ratio": 0.8,
+        "on_exhausted": "reject",
+        "soft_limit": 16000000,
+        "usage": {"period": "2026-12", "used": 1700, "remaining": 19998300, "soft": false, "exhausted": false}
+      }
+    }
+  ]
+  ```
+- `GET /admin/api/group-budgets/{group}`
+  Returns one group as the list does; 404 when the group has no budget.
+- `PUT /admin/api/group-budgets/{group}`
+  Sets a group's budget, with the body and the rules of `PUT /admin/api/budgets/{consumer}`: a budget aisa would refuse is answered 400 and not written. A group needs no consumers to have a budget. 400 for a group name aisa would refuse.
+- `DELETE /admin/api/group-budgets/{group}`
+  Removes a group's budget; 404 when it has none. The group's consumers stay in it.
 
 ### Backends & Models
 - `GET /admin/api/backends`

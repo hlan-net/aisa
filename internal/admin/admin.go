@@ -48,6 +48,8 @@ type Options struct {
 	Service string
 	// Budgets reports the consumers' use of their monthly budgets; nil when aisa counts none.
 	Budgets UsageReporter
+	// GroupBudgets reports the groups' use of their monthly budgets; nil when aisa counts none.
+	GroupBudgets UsageReporter
 	// MetricsAddr is the address /metrics is served on when that is not the address of the
 	// admin interface; empty when /metrics is served beside it.
 	MetricsAddr string
@@ -113,6 +115,7 @@ func (h *Handler) routes() {
 	h.mux.HandleFunc("POST /admin/api/consumers", protectJSON(h.createConsumer))
 	h.mux.HandleFunc("DELETE /admin/api/consumers/{name}", protectJSON(h.deleteConsumer))
 	h.mux.HandleFunc("POST /admin/api/consumers/{name}/rotate-key", protectJSON(h.rotateConsumerKey))
+	h.mux.HandleFunc("PUT /admin/api/consumers/{name}/group", protectJSON(h.setGroup))
 	h.mux.HandleFunc("GET /admin/api/quotas", h.listQuotas)
 	h.mux.HandleFunc("POST /admin/api/quotas", protectJSON(h.createQuota))
 	h.mux.HandleFunc("DELETE /admin/api/quotas/{name}", protectJSON(h.deleteQuota))
@@ -120,6 +123,10 @@ func (h *Handler) routes() {
 	h.mux.HandleFunc("GET /admin/api/budgets/{name}", h.getBudget)
 	h.mux.HandleFunc("PUT /admin/api/budgets/{name}", protectJSON(h.putBudget))
 	h.mux.HandleFunc("DELETE /admin/api/budgets/{name}", protectJSON(h.deleteBudget))
+	h.mux.HandleFunc("GET /admin/api/group-budgets", h.listGroupBudgets)
+	h.mux.HandleFunc("GET /admin/api/group-budgets/{group}", h.getGroupBudget)
+	h.mux.HandleFunc("PUT /admin/api/group-budgets/{group}", protectJSON(h.putGroupBudget))
+	h.mux.HandleFunc("DELETE /admin/api/group-budgets/{group}", protectJSON(h.deleteGroupBudget))
 	h.mux.HandleFunc("GET /admin/api/backends", h.listBackends)
 	h.mux.HandleFunc("GET /admin/api/models", h.listModels)
 	h.mux.HandleFunc("GET /admin/api/docs", h.listDocs)

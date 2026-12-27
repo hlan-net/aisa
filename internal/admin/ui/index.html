@@ -22,6 +22,7 @@
   <nav class="subnav" aria-label="Sections">
     <button class="nav-tab active" data-tab="overview">Overview</button>
     <button class="nav-tab" data-tab="consumers">Consumers</button>
+    <button class="nav-tab" data-tab="groups">Groups</button>
     <button class="nav-tab" data-tab="quotas">Quota Profiles</button>
     <button class="nav-tab" data-tab="backends">Backends & Models</button>
     <button class="nav-tab" data-tab="docs">Documentation</button>
@@ -93,6 +94,7 @@
             <tr>
               <th>Consumer Name</th>
               <th>Quota Profile</th>
+              <th>Group</th>
               <th>Default Model</th>
               <th>Monthly Budget</th>
               <th>Kubernetes Target</th>
@@ -102,7 +104,37 @@
             </tr>
           </thead>
           <tbody id="consumers-table-body">
-            <tr><td colspan="7" class="text-center">Loading consumers...</td></tr>
+            <tr><td colspan="9" class="text-center">Loading consumers...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Groups Tab -->
+    <section id="tab-groups" class="tab-content">
+      <div class="section-header">
+        <div>
+          <h2>Groups</h2>
+          <p class="section-desc">Groups of consumers, named by each consumer's <code>group</code>; a group's monthly budget is in <code>aisa/budgets/groups/&lt;group&gt;</code> and counts all of its consumers.</p>
+        </div>
+        <button class="btn btn-primary" onclick="openGroupBudget('')">+ Group Budget</button>
+      </div>
+
+      <div class="card table-card">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Group</th>
+              <th>Monthly Budget</th>
+              <th>Used</th>
+              <th>Remaining</th>
+              <th>Soft Limit</th>
+              <th>Consumers</th>
+              <th class="text-right">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="groups-table-body">
+            <tr><td colspan="7" class="text-center">Loading groups...</td></tr>
           </tbody>
         </table>
       </div>
@@ -214,6 +246,11 @@
           </div>
         </div>
         <div class="form-group">
+          <label for="consumer-group">Group (optional)</label>
+          <input type="text" id="consumer-group" list="group-names" placeholder="e.g. retail-prod" pattern="^[A-Za-z0-9][A-Za-z0-9._\-]*$">
+          <small>The group whose monthly budget the consumer counts toward.</small>
+        </div>
+        <div class="form-group">
           <label for="consumer-default-model">Default Model (optional)</label>
           <input type="text" id="consumer-default-model" placeholder="e.g. qwen3; empty takes the quota profile's">
         </div>
@@ -278,6 +315,10 @@
       </div>
       <div id="budget-usage" class="budget-usage"></div>
       <form id="form-budget" onsubmit="handleSaveBudget(event)">
+        <div id="budget-group-container" class="form-group hidden">
+          <label for="budget-group">Group *</label>
+          <input type="text" id="budget-group" list="group-names" placeholder="e.g. retail-prod" pattern="^[A-Za-z0-9][A-Za-z0-9._\-]*$">
+        </div>
         <div class="form-group">
           <label for="budget-tokens">Tokens per month *</label>
           <input type="number" id="budget-tokens" required min="0" placeholder="e.g. 5000000">
@@ -309,6 +350,29 @@
       </form>
     </div>
   </div>
+
+  <!-- Modal: Consumer's Group -->
+  <div id="modal-group" class="modal-overlay hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>Group of <span id="group-consumer"></span></h3>
+        <button class="btn-close" onclick="closeModal('modal-group')">&times;</button>
+      </div>
+      <form id="form-group" onsubmit="handleSaveGroup(event)">
+        <div class="form-group">
+          <label for="group-name">Group</label>
+          <input type="text" id="group-name" list="group-names" placeholder="e.g. retail-prod" pattern="^[A-Za-z0-9][A-Za-z0-9._\-]*$">
+          <small>Empty takes the consumer out of its group. Its use this month stays counted in the group it was in.</small>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('modal-group')">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Group</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <datalist id="group-names"></datalist>
 
   <!-- Modal: Show Generated Key -->
   <div id="modal-key-reveal" class="modal-overlay hidden">
