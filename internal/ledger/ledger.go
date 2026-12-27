@@ -64,7 +64,9 @@ type Options struct {
 	// Group counts the tokens used on priced models towards the monthly budget of the group
 	// GroupOf names for the consumer when the event arrives; budgets.Monthly implements it.
 	// When either is nil, group budgets are not charged.
-	Group   Charger
+	Group Charger
+	// GroupOf names the group a consumer is in now, "" for none. It also puts the consumer's
+	// tokens and cost into aisa_group_tokens_total and aisa_group_cost_total. Nil: no groups.
 	GroupOf func(consumer string) string
 	// Provider counts every request's tokens towards the budget of the provider key that
 	// served it; budgets.Ceiling implements it. When nil, provider budgets are not charged.
@@ -219,7 +221,9 @@ func (h *Handler) take(b *batch, i int, p Parsed) {
 	}
 
 	h.metrics.UsageEvents.WithLabelValues(metrics.EventAccepted).Inc()
-	tokens := h.recordEvent(ev)
+	// The group the consumer is in now, read once for the metrics and the group budget.
+	group := h.groupOfConsumer(ev.Consumer)
+	tokens := h.recordEvent(ev, group)
 	if tokens <= 0 {
 		return
 	}
@@ -229,7 +233,7 @@ func (h *Handler) take(b *batch, i int, p Parsed) {
 		b.charges[key] = quotas.AddTokens(b.charges[key], tokens)
 		if h.paid(ev.Model) {
 			b.budgetCharges[key] = quotas.AddTokens(b.budgetCharges[key], tokens)
-			if group := h.groupOfConsumer(ev.Consumer); group != "" {
+			if group != "" && h.group != nil {
 				gk := charge{group, minute}
 				b.groupCharges[gk] = quotas.AddTokens(b.groupCharges[gk], tokens)
 			}
@@ -252,10 +256,10 @@ func (h *Handler) eventTime(ev Event) time.Time {
 	return now
 }
 
-// groupOfConsumer is the group a consumer is in now, "" when it is in none or group budgets
-// are off.
+// groupOfConsumer is the group a consumer is in now, "" when it is in none, the event names no
+// consumer, or aisa knows no groups.
 func (h *Handler) groupOfConsumer(consumer string) string {
-	if h.group == nil || h.groupOf == nil {
+	if h.groupOf == nil || consumer == "" {
 		return ""
 	}
 	return h.groupOf(consumer)
@@ -355,8 +359,9 @@ func validateEvent(ev Event) error {
 }
 
 // recordEvent updates the metrics for a valid, non-duplicate event and returns the tokens to
-// charge for it: the event's own, or an estimate when a successful request has none.
-func (h *Handler) recordEvent(ev Event) int64 {
+// charge for it: the event's own, or an estimate when a successful request has none. The tokens
+// and cost are also added to the group's own metrics when group is not empty (#154).
+func (h *Handler) recordEvent(ev Event, group string) int64 {
 	consumer := ev.Consumer
 	if consumer == "" {
 		consumer = metrics.ConsumerUnknown
@@ -384,17 +389,7 @@ func (h *Handler) recordEvent(ev Event) int64 {
 		h.estimator.Observe(consumer, ev.Model, tokens)
 	}
 
-	if ev.PromptTokens > 0 {
-		h.metrics.Tokens.WithLabelValues(consumer, ev.Model, ev.Backend, metrics.DirectionPrompt).Add(float64(ev.PromptTokens))
-	}
-	if ev.CompletionTokens > 0 {
-		h.metrics.Tokens.WithLabelValues(consumer, ev.Model, ev.Backend, metrics.DirectionCompletion).Add(float64(ev.CompletionTokens))
-	}
-	if h.pricer != nil && (ev.PromptTokens > 0 || ev.CompletionTokens > 0) {
-		if price, ok := h.pricer.Lookup(ev.Model); ok {
-			h.metrics.Cost.WithLabelValues(consumer, ev.Model, price.Currency).Add(price.Cost(int64(ev.PromptTokens), int64(ev.CompletionTokens)))
-		}
-	}
+	h.addTokensAndCost(ev, consumer, group)
 
 	if ev.LatencyMS > 0 {
 		h.metrics.Latency.WithLabelValues(ev.Model, ev.Backend).Observe(float64(ev.LatencyMS) / 1000.0)
@@ -413,6 +408,32 @@ func (h *Handler) recordEvent(ev Event) int64 {
 		"request_id", ev.RequestID,
 	)
 	return tokens
+}
+
+// addTokensAndCost adds an event's reported tokens to aisa_tokens_total and their cost to
+// aisa_cost_total, and both to the group's own metrics when group is not empty (#154).
+func (h *Handler) addTokensAndCost(ev Event, consumer, group string) {
+	if ev.PromptTokens > 0 {
+		h.metrics.Tokens.WithLabelValues(consumer, ev.Model, ev.Backend, metrics.DirectionPrompt).Add(float64(ev.PromptTokens))
+		if group != "" {
+			h.metrics.GroupTokens.WithLabelValues(group, ev.Model, metrics.DirectionPrompt).Add(float64(ev.PromptTokens))
+		}
+	}
+	if ev.CompletionTokens > 0 {
+		h.metrics.Tokens.WithLabelValues(consumer, ev.Model, ev.Backend, metrics.DirectionCompletion).Add(float64(ev.CompletionTokens))
+		if group != "" {
+			h.metrics.GroupTokens.WithLabelValues(group, ev.Model, metrics.DirectionCompletion).Add(float64(ev.CompletionTokens))
+		}
+	}
+	if h.pricer != nil && (ev.PromptTokens > 0 || ev.CompletionTokens > 0) {
+		if price, ok := h.pricer.Lookup(ev.Model); ok {
+			cost := price.Cost(int64(ev.PromptTokens), int64(ev.CompletionTokens))
+			h.metrics.Cost.WithLabelValues(consumer, ev.Model, price.Currency).Add(cost)
+			if group != "" {
+				h.metrics.GroupCost.WithLabelValues(group, price.Currency).Add(cost)
+			}
+		}
+	}
 }
 
 // usageMissing reports whether ev is a successful response without token counts. The contract

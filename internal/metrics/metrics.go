@@ -91,6 +91,10 @@ type Metrics struct {
 	Tokens *prometheus.CounterVec
 	// Cost sums the cost of requests by consumer, model and currency.
 	Cost *prometheus.CounterVec
+	// GroupTokens and GroupCost are Tokens and Cost of the consumers in a group, by the group
+	// instead of the consumer, so that a group's use needs no list of its consumers.
+	GroupTokens *prometheus.CounterVec
+	GroupCost   *prometheus.CounterVec
 	// BudgetLimit and BudgetSpent are the budget of a consumer and what is used of it, by
 	// consumer and period.
 	BudgetLimit *prometheus.GaugeVec
@@ -251,6 +255,14 @@ func New(version string) *Metrics {
 			Name: "aisa_cost_total",
 			Help: "Cost of the accounted requests, in the currency of the label.",
 		}, []string{"consumer", "model", "currency"}),
+		GroupTokens: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "aisa_group_tokens_total",
+			Help: "Tokens accounted by aisa for the consumers of a group, by the group they were in when the usage arrived.",
+		}, []string{"group", "model", "direction"}),
+		GroupCost: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "aisa_group_cost_total",
+			Help: "Cost of the accounted requests of a group's consumers, in the currency of the label.",
+		}, []string{"group", "currency"}),
 		BudgetLimit: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "aisa_budget_limit",
 			Help: "Budget of a consumer for the period, in tokens on priced models.",
@@ -485,7 +497,7 @@ func New(version string) *Metrics {
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		buildInfo,
-		m.Requests, m.Tokens, m.Cost, m.BudgetLimit, m.BudgetSpent, m.Latency, m.TTFT, m.Decisions,
+		m.Requests, m.Tokens, m.Cost, m.GroupTokens, m.GroupCost, m.BudgetLimit, m.BudgetSpent, m.Latency, m.TTFT, m.Decisions,
 		m.LimitsRequests, m.DeprecatedKeyRequests, m.DecideDuration, m.DecideStageDuration,
 		m.UsageEvents, m.UsageRequestsRejected, m.UsageMissing, m.TokensEstimated,
 		m.ConfigRenders, m.ConfigRendered, m.ConfigBackends, m.ConfigModels,

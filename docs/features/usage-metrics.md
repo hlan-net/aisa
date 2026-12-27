@@ -9,6 +9,7 @@ aisa keeps the books: every request is accounted per consumer, model and backend
 Full list in [`PROXY_CONTRACT.md`](../concepts/PROXY_CONTRACT.md#4-metrics-output-of-aisa):
 
 - `aisa_requests_total`, `aisa_tokens_total{direction}`, `aisa_cost_total`
+- `aisa_group_tokens_total{group,model,direction}` and `aisa_group_cost_total{group,currency}`: the tokens and cost of a group's consumers, as `aisa_tokens_total` and `aisa_cost_total` count them, by the group a consumer is in when its usage arrives, so that a group's use needs no list of its consumers in a dashboard ([#154](https://github.com/hlan-net/aisa/issues/154)). A consumer in no group adds to neither; one that moves adds to its new group from then on, and the old group's counters keep what they had. aisa knows nothing of revenue: the ratio of a group's cost to what it earns is computed where the revenue is known
 - `aisa_budget_limit`, `aisa_budget_spent`, in tokens; `aisa_group_budget_limit`, `aisa_group_budget_spent` for the budget of a group of consumers; `aisa_provider_budget_limit`, `aisa_provider_budget_spent` for the ceiling per provider key
 - `aisa_latency_seconds`, `aisa_ttft_seconds`
 - `aisa_usage_events_total{result}` (`accepted`, `duplicate`, `rejected`) and `aisa_usage_requests_rejected_total{reason}` for usage requests rejected as a whole (`malformed`, `too_large`, `unreadable`)
@@ -70,9 +71,9 @@ No dashboard panel or alert depends only on gateway metrics, so swapping the pro
 Shipped as [`dashboards/aisa.json`](../../dashboards/aisa.json) (see [`dashboards/README.md`](../../dashboards/README.md) for import instructions):
 
 1. **Tokens per model**, stacked prompt and completion, overall and split by consumer (`aisa_tokens_total`)
-2. **Requests and decisions**: `allow`, `downgrade`, `deny_quota`, `deny_budget`, `deny_provider_budget`, `deny_auth`, `no_quota`, `invalid`, `unknown_model` and `unavailable` over time (`aisa_decisions_total`), plus `POST /v1/decide` total and per-stage latency (`aisa_decide_duration_seconds`, `aisa_decide_stage_duration_seconds`)
+2. **Requests and decisions**: `allow`, `downgrade`, `deny_quota`, `deny_budget`, `deny_group_budget`, `deny_provider_budget`, `deny_auth`, `no_quota`, `invalid`, `unknown_model` and `unavailable` over time (`aisa_decisions_total`), plus `POST /v1/decide` total and per-stage latency (`aisa_decide_duration_seconds`, `aisa_decide_stage_duration_seconds`)
 3. **Latency**: p50/p95 total (`aisa_latency_seconds`) and time to first token (`aisa_ttft_seconds`) per model and backend
-4. **This month** per consumer and per provider account: tokens against the budget and what remains (`aisa_budget_spent`, `aisa_budget_limit`, `aisa_provider_budget_spent`, `aisa_provider_budget_limit`), and cost in currency (`aisa_cost_total`)
+4. **This month** per consumer, per group and per provider account: tokens against the budget and what remains (`aisa_budget_spent`, `aisa_budget_limit`, `aisa_group_budget_spent`, `aisa_group_budget_limit`, `aisa_provider_budget_spent`, `aisa_provider_budget_limit`), cost in currency per consumer and per group (`aisa_cost_total`, `aisa_group_cost_total`), and tokens per group over time (`aisa_group_tokens_total`)
 5. **Backends**: model and backend availability (`aisa_models_available`, `aisa_models`, `aisa_config_backends`, and Consul health of each `aisa-backend`), requests per backend and HTTP status (`aisa_requests_total`), and, from the proxy, active streams (`apisix_llm_active_connections`)
 6. **Ledger consistency**: aisa tokens vs gateway tokens (should be about 1.0), the share of successful requests with missing usage per backend (`aisa_usage_missing_total`), and the estimated tokens (`aisa_tokens_estimated_total`) next to the exact ones
 7. **Top consumers** table: tokens, cost, and the local vs cloud share
@@ -84,6 +85,7 @@ aisa's chart ships them as a `PrometheusRule` (`prometheusRule.enabled`; `promet
 | Alert | Condition |
 |---|---|
 | `AisaBudgetSoftLimit` | `aisa_budget_spent / aisa_budget_limit > 0.8` |
+| `AisaGroupBudgetSoftLimit` | `aisa_group_budget_spent / aisa_group_budget_limit > 0.8`: a group's month is over 80 % used |
 | `AisaProviderBudgetSoftLimit` | `aisa_provider_budget_spent / aisa_provider_budget_limit > 0.8`: a provider account's month is over 80 % used |
 | `AisaBudgetExhausted` | a consumer is being denied or downgraded because its budget, its group's, or a provider account's, is used up |
 | `AisaBudgetInvalid` | `aisa_budgets_invalid > 0`, `aisa_group_budgets_invalid > 0` or `aisa_provider_budgets_invalid > 0`: the consumer of a broken budget, or of a group with one, gets 503 on priced models, the models of a broken provider budget's key get 503 |
