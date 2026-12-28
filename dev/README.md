@@ -49,11 +49,12 @@ The data follows the paths in [`VAULT.md`](../docs/concepts/VAULT.md) and [`CONS
 
 | Where | Path | Contents |
 |---|---|---|
-| Consul KV | `aisa/consumers/<consumer>` | `chat-ui` with the profile `interactive`, `batch-jobs` with `batch` |
+| Consul KV | `aisa/consumers/<consumer>` | `chat-ui` with the profile `interactive`, `batch-jobs` with `batch`, both in the group `examples` |
 | Vault | `secret/aisa/consumers/chat-ui`, `…/batch-jobs` | `key_sha256` of `dev-key-chat-ui` / `dev-key-batch-jobs` |
 | Vault | `secret/aisa/providers/cloud` | `api_key=dev-provider-key` |
 | Consul KV | `aisa/pricing/<model>` | `qwen3` and `llama3.2` free, `cloud-large` priced |
 | Consul KV | `aisa/budgets/<consumer>` | `chat-ui` rejects when exhausted, `batch-jobs` downgrades to `qwen3` |
+| Consul KV | `aisa/budgets/groups/examples` | 1,000,000,000 tokens a month, far above what `smoke.sh` uses; `smoke.sh` uses up a group's month with a group and two consumers of its own, which it removes |
 | Consul KV | `aisa/quotas/<profile>` | `interactive`, `batch`, and `tiny` (100 tokens per hour) for `smoke.sh` |
 | Consul catalog | service `aisa-backend` | `mock-local` and `mock-cloud` with `models` meta and HTTP health checks |
 

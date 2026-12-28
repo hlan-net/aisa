@@ -8,8 +8,9 @@ export CONSUL_HTTP_ADDR="${CONSUL_HTTP_ADDR:-http://consul:8500}"
 until consul members >/dev/null 2>&1; do sleep 1; done
 
 # The consumers: their key hashes are in Vault (seed/vault.sh).
-consul kv put aisa/consumers/chat-ui    '{"quota_profile": "interactive"}'
-consul kv put aisa/consumers/batch-jobs '{"quota_profile": "batch"}'
+# Both are in the group "examples", whose budget is far above what the smoke test uses (#157).
+consul kv put aisa/consumers/chat-ui    '{"quota_profile": "interactive", "group": "examples"}'
+consul kv put aisa/consumers/batch-jobs '{"quota_profile": "batch", "group": "examples"}'
 
 # llama3.2 is asked for under an Ollama tag too (#89).
 consul kv put aisa/models/llama3.2     '{"aliases": ["llama3.2:3b"]}'
@@ -20,6 +21,7 @@ consul kv put aisa/pricing/cloud-large '{"input_per_1k": 0.003, "output_per_1k":
 
 consul kv put aisa/budgets/chat-ui    '{"monthly_tokens": 20000000, "soft_ratio": 0.8, "on_exhausted": "reject"}'
 consul kv put aisa/budgets/batch-jobs '{"monthly_tokens": 5000000, "soft_ratio": 0.8, "on_exhausted": "downgrade", "downgrade_to": "qwen3"}'
+consul kv put aisa/budgets/groups/examples '{"monthly_tokens": 1000000000}'
 
 consul kv put aisa/quotas/interactive '{"tokens_per_hour": 1000000}'
 consul kv put aisa/quotas/batch       '{"tokens_per_hour": 200000}'

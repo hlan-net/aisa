@@ -122,8 +122,8 @@ A consumer names a group (a business area, an environment), and a group has a mo
 | 2 | [#153](https://github.com/hlan-net/aisa/issues/153) | `aisa/budgets/groups/<group>`: counters, persisted totals, the decision (429 `group_budget_exhausted` or a downgrade), the ledger's charge, the smallest remaining budget in the header | 1 | Done ([#178](https://github.com/hlan-net/aisa/pull/178)) |
 | 3 | [#154](https://github.com/hlan-net/aisa/issues/154) | `aisa_group_tokens_total`, `aisa_group_cost_total`, the alert at the soft limit, the dashboard | 2 | Done |
 | 4 | [#155](https://github.com/hlan-net/aisa/issues/155) | A consumer's group and the groups' budgets in `/admin` and its API | 2 | Done |
-| 5 | [#156](https://github.com/hlan-net/aisa/issues/156) | `group` and `group_budgets` in the Terraform module | 1 | In review ([#181](https://github.com/hlan-net/aisa/pull/181)) |
-| 6 | [#157](https://github.com/hlan-net/aisa/issues/157) | A group reaches its limit through the proxy: `dev/smoke.sh` and `install_test.sh` | 2 | Ready |
+| 5 | [#156](https://github.com/hlan-net/aisa/issues/156) | `group` and `group_budgets` in the Terraform module | 1 | Done |
+| 6 | [#157](https://github.com/hlan-net/aisa/issues/157) | A group reaches its limit through the proxy: `dev/smoke.sh` and `install_test.sh` | 2 | In review ([#182](https://github.com/hlan-net/aisa/pull/182)) |
 
 **Order.** 1, then 2; 3 to 6 can then be done side by side.
 

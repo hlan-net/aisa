@@ -257,6 +257,72 @@ for _ in $(seq 1 30); do
 done
 expect "aisa: the provider budget removed, the model is served again" "200 chat-ui cloud-large" "$(decide dev-key-chat-ui "$CLOUD_LARGE")"
 
+echo "== aisa: a budget per group of consumers"
+# Two consumers of a group of this run's own (#157), declared through the admin API with their
+# keys issued there: the group's month is used up by one of them, and the other is then refused
+# on priced models while free ones are still served.
+group="smoke-group-${smoke_run_id}"
+group_a="smoke-ga-${smoke_run_id}"
+group_b="smoke-gb-${smoke_run_id}"
+admin_status() { # admin_status <method> <path> [body]: the status of an admin API call
+    local method=$1 path=$2 body=${3:-}
+    local args=(-X "$method")
+    [[ -n "$body" ]] && args+=(-H "$JSON" -d "$body")
+    curl -sS -o /dev/null -w "$HTTP_CODE" "${args[@]}" "$AISA/admin/api$path"
+}
+expect "groups: the group's budget set (100 tokens)" "200" \
+    "$(admin_status PUT "/group-budgets/$group" '{"monthly_tokens": 100}')"
+group_key() { # group_key <consumer>: creates the consumer in the group, prints its issued key
+    local consumer=$1
+    curl -fsS -X POST -H "$JSON" \
+        -d "{\"name\":\"$consumer\",\"quota_profile\":\"interactive\",\"group\":\"$group\",\"generate_key\":true}" \
+        "$AISA/admin/api/consumers" | jq -r .plaintext_key
+}
+key_a=$(group_key "$group_a")
+key_b=$(group_key "$group_b")
+# The first consumer's own budget is larger than the group's, so the header is the group's.
+expect "groups: the first consumer's own budget set (1000 tokens)" "200" \
+    "$(admin_status PUT "/budgets/$group_a" '{"monthly_tokens": 1000}')"
+group_metric() { # group_metric <metric>: the group's gauge for this month
+    local metric=$1
+    curl -fsS "$AISA/metrics" | awk -v n="$metric" -v g="$group" -v p="$period" '
+        $1 ~ "^" n "{" && $1 ~ "group=\"" g "\"" && $1 ~ "period=\"" p "\"" { print $2 + 0 }' | head -n1
+}
+for _ in $(seq 1 30); do
+    [[ "$(decide "$key_a" "$CLOUD_LARGE")" == "200 $group_a cloud-large" &&
+        "$(decide "$key_b" "$CLOUD_LARGE")" == "200 $group_b cloud-large" &&
+        "$(group_metric aisa_group_budget_limit)" == 100 &&
+        "$(decide_remaining "$key_a" "$CLOUD_LARGE")" == 100 ]] && break
+    sleep 1
+done
+expect "groups: the group's budget from Consul (aisa_group_budget_limit)" "100" "$(group_metric aisa_group_budget_limit)"
+expect "groups: the decision's remainder is the group's, the smaller" "100" "$(decide_remaining "$key_a" "$CLOUD_LARGE")"
+group_usage() { # group_usage <n>: 30 + 30 tokens of the priced model by the first consumer
+    send_usage "{\"request_id\":\"${smoke_run_id}-group-$1\",\"consumer\":\"$group_a\",\"model\":\"cloud-large\",\"backend\":\"mock-cloud\",\"status\":200,\"prompt_tokens\":30,\"completion_tokens\":30}"
+}
+expect "groups: usage of the first consumer accepted" "200" "$(group_usage 1)"
+expect "groups: the remainder falls with the group's use" "40" "$(decide_remaining "$key_a" "$CLOUD_LARGE")"
+expect "groups: more usage of the first consumer accepted" "200" "$(group_usage 2)"
+expect "groups: the group's month has the first consumer's tokens (aisa_group_budget_spent)" "120" \
+    "$(group_metric aisa_group_budget_spent)"
+# decide_code <key> <json body>: "<status> <error.code>" of the decision
+decide_code() {
+    local key=$1 body=$2
+    curl -sS -o "$body_file" -w "$HTTP_CODE" -H "Authorization: Bearer $key" -H "$JSON" -d "$body" "$AISA/v1/decide"
+    echo " $(jq -r '.error.code // ""' "$body_file")"
+}
+expect "groups: the other consumer is refused on the priced model" "429 group_budget_exhausted" \
+    "$(decide_code "$key_b" "$CLOUD_LARGE")"
+expect "groups: so is the first, with its own budget left" "429 group_budget_exhausted" \
+    "$(decide_code "$key_a" "$CLOUD_LARGE")"
+expect "groups: a model without a price is still served" "200 $group_b qwen3" "$(decide "$key_b" "$QWEN")"
+expect "groups: group budget denials counted" "1" \
+    "$(curl -fsS "$AISA/metrics" | awk -v c="$group_b" '$1 == "aisa_decisions_total{consumer=\"" c "\",result=\"deny_group_budget\"}" { n = $2 } END { print (n + 0 >= 1) }')"
+expect "groups: the first consumer's budget removed" "200" "$(admin_status DELETE "/budgets/$group_a")"
+expect "groups: the group's budget removed" "200" "$(admin_status DELETE "/group-budgets/$group")"
+expect "groups: the first consumer removed" "200" "$(admin_status DELETE "/consumers/$group_a")"
+expect "groups: the other consumer removed" "200" "$(admin_status DELETE "/consumers/$group_b")"
+
 echo "== aisa: token quotas"
 # A new consumer for each run, so a window left by an earlier run does not matter: declared in
 # Consul with the tiny profile, its key's hash in Vault.
