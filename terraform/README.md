@@ -5,7 +5,7 @@ Configures Vault and Consul for [`aisa`](../docs/concepts/ARCHITECTURE.md) and i
 - **Vault policies** (`aisa` and `aisa-render`) for consumer key hashes (`<kv_mount>/data/<kv_prefix>/consumers/*`), provider credentials (`<kv_mount>/data/<kv_prefix>/providers/*`), Vault-issued provider credentials (`extra_render_read_paths`), and Consul ACL tokens (`<consul_mount>/creds/*`).
 - **Vault Kubernetes auth roles** (`aisa` and `aisa-render`) bound to the service accounts of aisa and its proxy in the release namespace, with `audience = "vault"` by default. When installing the Helm chart with this default, set `apisix.vaultAgent.auth.audience=vault` alongside `vault.auth.audience=vault` (the proxy chart defaults `vaultAgent.auth.audience` to empty).
 - **Consul ACL policies** (`aisa` and `aisa-render`) and matching **Vault Consul secrets engine roles** (`enable_consul_acls = true` by default).
-- **Consul KV entries** under `<consul_kv_prefix>/`: quota profiles (`quotas/`), consumer declarations (`consumers/`), model descriptions and aliases (`models/`), model prices (`pricing/`), consumer monthly budgets (`budgets/`), and provider-account monthly budgets (`budgets/providers/`).
+- **Consul KV entries** under `<consul_kv_prefix>/`: quota profiles (`quotas/`), consumer declarations (`consumers/`), model descriptions and aliases (`models/`), model prices (`pricing/`), consumer monthly budgets (`budgets/`), provider-account monthly budgets (`budgets/providers/`), and the monthly budgets of groups of consumers (`budgets/groups/`). A consumer is in the group its declaration names (`group`); a group without a budget, and a budget for a group that no consumer names, are allowed.
 - **Consul catalog registrations** for inference backends (`service = "aisa-backend"`), with `status = "passing"` on catalog health checks by default ([#69](https://github.com/hlan-net/aisa/issues/69)).
 
 The module takes mount names, prefixes, and service account names as variables and assumes nothing about a specific environment. Provider keys themselves live in Vault and are never passed through this module: write them directly with `vault kv put` ([`VAULT.md`](../docs/concepts/VAULT.md#provider-keys)) or through aisa's admin interface.
@@ -39,6 +39,7 @@ module "aisa" {
       quota_profile = "batch"
       namespace     = "jobs"
       secret        = "aisa"
+      group         = "retail-prod"
     }
   }
 
@@ -77,6 +78,14 @@ module "aisa" {
     gemini = {
       monthly_tokens = 20000000
       soft_ratio     = 0.8
+      on_exhausted   = "downgrade"
+      downgrade_to   = "llama3.2"
+    }
+  }
+
+  group_budgets = {
+    retail-prod = {
+      monthly_tokens = 50000000
       on_exhausted   = "downgrade"
       downgrade_to   = "llama3.2"
     }

@@ -169,6 +169,19 @@ aisa/state/<consumer>/<YYYY-MM>   persisted monthly tokens (written by aisa)
 - `aisa/state/<consumer>/<YYYY-MM>`, `aisa/state/groups/<group>/<YYYY-MM>` and `aisa/state/providers/<key>/<YYYY-MM>` are written by aisa, once a minute, with `{"tokens": N}`: the month's tokens, a copy of the counter in Redis. They are read at start and whenever Redis cannot be, and must not be edited by hand while aisa runs.
 - Local models cost 0 by default. An energy-based price per token can be set from measured power use.
 - **Single source of truth:** consumers, prices, budgets and quota profiles are Terraform variables. Terraform writes them to Consul KV, and aisa watches the prefixes (blocking queries) and picks up changes without a restart.
+
+  A consumer's group and a group's budget in the Terraform module ([`terraform/README.md`](../../terraform/README.md), [#156](https://github.com/hlan-net/aisa/issues/156)); the module refuses a group name or a budget that aisa would refuse:
+
+  ```hcl
+  consumers = {
+    news = { quota_profile = "batch", group = "retail-prod" }
+  }
+
+  # aisa/budgets/groups/retail-prod: {"monthly_tokens":5000000,"on_exhausted":"reject","soft_ratio":0.8}
+  group_budgets = {
+    "retail-prod" = { monthly_tokens = 5000000 }
+  }
+  ```
 - Hot counters live in Redis. Consul KV only gets the persisted monthly totals once a minute, because Consul's Raft log is not meant for a write per request.
 
 ## ACLs

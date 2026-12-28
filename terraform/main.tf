@@ -173,6 +173,7 @@ resource "consul_keys" "consumers" {
         namespace     = each.value.namespace
         secret        = each.value.secret
         default_model = each.value.default_model
+        group         = each.value.group
       } : k => v if v != null
     })
   }
@@ -228,6 +229,22 @@ resource "consul_keys" "provider_budgets" {
 
   key {
     path = "${local.consul_kv}/budgets/providers/${each.key}"
+    value = jsonencode({
+      for k, v in {
+        monthly_tokens = each.value.monthly_tokens
+        soft_ratio     = each.value.soft_ratio
+        on_exhausted   = each.value.on_exhausted
+        downgrade_to   = each.value.downgrade_to
+      } : k => v if v != null
+    })
+  }
+}
+
+resource "consul_keys" "group_budgets" {
+  for_each = var.group_budgets
+
+  key {
+    path = "${local.consul_kv}/budgets/groups/${each.key}"
     value = jsonencode({
       for k, v in {
         monthly_tokens = each.value.monthly_tokens
