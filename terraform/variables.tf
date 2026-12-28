@@ -160,9 +160,19 @@ variable "models" {
     features       = optional(list(string))
     context_length = optional(number)
     capabilities   = optional(list(string))
+    data_classes   = optional(list(string))
     aliases        = optional(list(string))
   }))
   default = {}
+
+  validation {
+    condition = alltrue([
+      for m in values(var.models) : alltrue([
+        for c in coalesce(m.data_classes, []) : contains(["public", "non-public", "restricted", "confidential", "secret"], c)
+      ])
+    ])
+    error_message = "models data_classes must be from public, non-public, restricted, confidential and secret."
+  }
 }
 
 variable "model_prices" {

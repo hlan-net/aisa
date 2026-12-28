@@ -189,6 +189,7 @@ resource "consul_keys" "models" {
         features      = each.value.features
         contextLength = each.value.context_length
         capabilities  = each.value.capabilities
+        dataClasses   = each.value.data_classes
         aliases       = each.value.aliases
       } : k => v if v != null
     })

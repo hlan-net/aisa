@@ -373,10 +373,13 @@ metadata:
     capability.aisa.hlan.net/tools: "true"
     capability.aisa.hlan.net/vision: "true"
     aisa.hlan.net/metered: "false"
+    dataclass.aisa.hlan.net/public: "true"
+    dataclass.aisa.hlan.net/non-public: "true"
 spec:
   model: "qwen3:8b"       # Name to specify in API requests
   contextLength: 32768
   metered: false          # True when the model's use is charged to your monthly budget
+  dataClasses: [non-public, public]   # The classes of data the holder allows the model for
 status:
   available: true         # True when at least one backend is healthy
 ```
@@ -390,6 +393,16 @@ kubectl get models.aisa.hlan.net -l feature.aisa.hlan.net/TextGeneration,aisa.hl
 ```
 
 Whether a model is metered follows its price, not where it runs; the object says nothing about the provider or the price itself.
+
+#### Choosing a model that is allowed for your data
+
+`spec.dataClasses` lists the classes of data that the holder of this aisa allows the model to be used for: `public`, `non-public`, `restricted`, `confidential` and `secret`. A model lists every class it is allowed for, so select by the class of the data you send, not by the highest one:
+
+```bash
+kubectl get models.aisa.hlan.net -l feature.aisa.hlan.net/TextGeneration,dataclass.aisa.hlan.net/restricted
+```
+
+A model for which the holder has named no class is allowed for `public` data only. aisa does not check what a request carries: sending only data of an allowed class is the application's to see to. The classes are the holder's policy for this install, and say nothing about the provider.
 
 > [!WARNING]
 > **ServiceAccount Token Requirement:**

@@ -5,12 +5,35 @@ import (
 	"errors"
 	"log/slog"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/hlan-net/aisa/internal/consul"
 )
+
+// A description that names no data classes has public alone; one that names some has exactly
+// those, sorted and once each: a list, not a level (#183).
+func TestParseDataClasses(t *testing.T) {
+	for value, want := range map[string][]string{
+		`{}`:                              {"public"},
+		`{"dataClasses": []}`:             {"public"},
+		`{"dataClasses": ["restricted"]}`: {"restricted"},
+		`{"dataClasses": ["restricted", "public", "restricted"]}`: {"public", "restricted"},
+	} {
+		d, err := Parse([]byte(value))
+		if err != nil {
+			t.Fatalf("%s: %v", value, err)
+		}
+		if !slices.Equal(d.DataClasses, want) {
+			t.Errorf("%s: dataClasses = %v, want %v", value, d.DataClasses, want)
+		}
+	}
+	if got := Default().DataClasses; !slices.Equal(got, []string{"public"}) {
+		t.Errorf("the default description's dataClasses = %v, want public", got)
+	}
+}
 
 func TestParse(t *testing.T) {
 	for name, tc := range map[string]struct {
@@ -23,6 +46,9 @@ func TestParse(t *testing.T) {
 		"not json":         {`tools`, false},
 		"unknown feature":  {`{"features": ["Dancing"]}`, false},
 		"unknown cap":      {`{"capabilities": ["flying"]}`, false},
+		"data classes":     {`{"dataClasses": ["secret", "confidential", "restricted", "non-public", "public"]}`, true},
+		"unknown class":    {`{"dataClasses": ["top-secret"]}`, false},
+		"class a string":   {`{"dataClasses": "public"}`, false},
 		"negative context": {`{"contextLength": -1}`, false},
 		"empty alias":      {`{"aliases": [""]}`, false},
 		"padded alias":     {`{"aliases": [" llama3.2:3b"]}`, false},

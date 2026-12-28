@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -150,9 +151,44 @@ func TestModelsFromTheCatalog(t *testing.T) {
 	}
 }
 
+// A Model has the data classes of its description in spec.dataClasses and as labels; one whose
+// description names none, cannot be read or is not there has public alone (#183).
+func TestModelsDataClasses(t *testing.T) {
+	mt := newModelsTest(t, backend("ollama-1", "qwen3, llama3.2, phi4, gemma3", true))
+	mt.descs.pairs = []consul.Pair{
+		{Key: "qwen3", Value: []byte(`{"dataClasses": ["restricted", "public"]}`)},
+		{Key: "llama3.2", Value: []byte(`{"dataClasses": ["top-secret"]}`)},
+		{Key: "phi4", Value: []byte(`{"capabilities": ["tools"]}`)},
+	}
+	if err := mt.pass(); err != nil {
+		t.Fatal(err)
+	}
+	for model, want := range map[string][]string{
+		"qwen3":    {"public", "restricted"},
+		"llama3.2": {"public"},
+		"phi4":     {"public"},
+		"gemma3":   {"public"},
+	} {
+		o := mt.object(model)
+		if dc, _, _ := unstructured.NestedStringSlice(o.Object, "spec", "dataClasses"); !slices.Equal(dc, want) {
+			t.Errorf("%s: dataClasses = %v, want %v", model, dc, want)
+		}
+		var got []string
+		for k, v := range o.GetLabels() {
+			if c, ok := strings.CutPrefix(k, "dataclass.aisa.hlan.net/"); ok && v == "true" {
+				got = append(got, c)
+			}
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: data class labels = %v, want %v", model, got, want)
+		}
+	}
+}
+
 func TestModelsFollowTheCatalog(t *testing.T) {
 	mt := newModelsTest(t, backend("ollama-1", "qwen3, phi4", true))
-	mt.descs.pairs = []consul.Pair{{Key: "qwen3", Value: []byte(`{"capabilities": ["tools"]}`)}}
+	mt.descs.pairs = []consul.Pair{{Key: "qwen3", Value: []byte(`{"capabilities": ["tools"], "dataClasses": ["confidential"]}`)}}
 	if err := mt.pass(); err != nil {
 		t.Fatal(err)
 	}
@@ -168,6 +204,9 @@ func TestModelsFollowTheCatalog(t *testing.T) {
 	q := mt.object("qwen3")
 	if _, ok := q.GetLabels()["capability.aisa.hlan.net/tools"]; ok {
 		t.Error("the label of a capability the model lost stayed")
+	}
+	if l := q.GetLabels(); l["dataclass.aisa.hlan.net/confidential"] != "" || l["dataclass.aisa.hlan.net/public"] != "true" {
+		t.Errorf("labels = %v: want the data class the model lost removed, and public in its place", l)
 	}
 	if avail, _, _ := unstructured.NestedBool(q.Object, "status", "available"); avail {
 		t.Error("still available with its only backend failing")
