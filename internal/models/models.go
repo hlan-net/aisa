@@ -58,22 +58,19 @@ func Parse(value []byte) (Description, error) {
 	if len(d.Features) == 0 {
 		d.Features = []string{"TextGeneration"}
 	}
-	for _, f := range d.Features {
-		if !slices.Contains(KnownFeatures, f) {
-			return Description{}, fmt.Errorf("unknown feature %q, want one of %v", f, KnownFeatures)
-		}
-	}
-	for _, c := range d.Capabilities {
-		if !slices.Contains(KnownCapabilities, c) {
-			return Description{}, fmt.Errorf("unknown capability %q, want one of %v", c, KnownCapabilities)
-		}
-	}
 	if len(d.DataClasses) == 0 {
 		d.DataClasses = []string{DataClassPublic}
 	}
-	for _, c := range d.DataClasses {
-		if !slices.Contains(KnownDataClasses, c) {
-			return Description{}, fmt.Errorf("unknown data class %q, want one of %v", c, KnownDataClasses)
+	for _, v := range []struct {
+		what          string
+		values, known []string
+	}{
+		{"feature", d.Features, KnownFeatures},
+		{"capability", d.Capabilities, KnownCapabilities},
+		{"data class", d.DataClasses, KnownDataClasses},
+	} {
+		if err := within(v.what, v.values, v.known); err != nil {
+			return Description{}, err
 		}
 	}
 	if d.ContextLength < 0 {
@@ -89,6 +86,16 @@ func Parse(value []byte) (Description, error) {
 	d.DataClasses = slices.Compact(slices.Sorted(slices.Values(d.DataClasses)))
 	d.Aliases = slices.Compact(slices.Sorted(slices.Values(d.Aliases)))
 	return d, nil
+}
+
+// within checks that every value is one of a vocabulary.
+func within(what string, values, known []string) error {
+	for _, v := range values {
+		if !slices.Contains(known, v) {
+			return fmt.Errorf("unknown %s %q, want one of %v", what, v, known)
+		}
+	}
+	return nil
 }
 
 // Names returns the models of the backends in the catalog, healthy or not, with or without a
