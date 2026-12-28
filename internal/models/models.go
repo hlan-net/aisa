@@ -19,24 +19,32 @@ import (
 // MaxName is the longest model name or alias, in bytes: what the decision takes.
 const MaxName = 256
 
-// The vocabularies of a model's description: KubeAI's features, and capabilities.
+// The vocabularies of a model's description: KubeAI's features, capabilities, and the classes
+// of data the holder allows the model for (#183).
 var (
 	KnownFeatures     = []string{"TextGeneration", "TextEmbedding", "Reranking", "SpeechToText"}
 	KnownCapabilities = []string{"tools", "vision", "json_mode"}
+	KnownDataClasses  = []string{DataClassPublic, "non-public", "restricted", "confidential", "secret"}
 )
+
+// DataClassPublic is the data class of a model whose description names none.
+const DataClassPublic = "public"
 
 // Description is a model's description, aisa/models/<model> in Consul KV.
 type Description struct {
 	Features      []string `json:"features"`
 	ContextLength int64    `json:"contextLength"`
 	Capabilities  []string `json:"capabilities"`
+	// DataClasses are the classes of data the holder allows the model to be used for through this
+	// install: the holder's policy, not a fact about the provider. A list, not a level.
+	DataClasses []string `json:"dataClasses"`
 	// Aliases are other names the model is asked for under, such as an Ollama tag.
 	Aliases []string `json:"aliases"`
 }
 
 // Default is the description of a model without one, or with one that cannot be read.
 func Default() Description {
-	return Description{Features: []string{"TextGeneration"}}
+	return Description{Features: []string{"TextGeneration"}, DataClasses: []string{DataClassPublic}}
 }
 
 // Parse reads a description. It checks the description alone; whether its aliases collide with
@@ -45,7 +53,7 @@ func Parse(value []byte) (Description, error) {
 	var d Description
 	// json.Unmarshal takes null as well, as an empty description.
 	if trimmed := bytes.TrimSpace(value); len(trimmed) == 0 || trimmed[0] != '{' || json.Unmarshal(value, &d) != nil {
-		return Description{}, errors.New(`want a JSON object such as {"features": ["TextGeneration"], "contextLength": 32768, "capabilities": ["tools"], "aliases": ["llama3.2:3b"]}`)
+		return Description{}, errors.New(`want a JSON object such as {"features": ["TextGeneration"], "contextLength": 32768, "capabilities": ["tools"], "dataClasses": ["public"], "aliases": ["llama3.2:3b"]}`)
 	}
 	if len(d.Features) == 0 {
 		d.Features = []string{"TextGeneration"}
@@ -60,6 +68,14 @@ func Parse(value []byte) (Description, error) {
 			return Description{}, fmt.Errorf("unknown capability %q, want one of %v", c, KnownCapabilities)
 		}
 	}
+	if len(d.DataClasses) == 0 {
+		d.DataClasses = []string{DataClassPublic}
+	}
+	for _, c := range d.DataClasses {
+		if !slices.Contains(KnownDataClasses, c) {
+			return Description{}, fmt.Errorf("unknown data class %q, want one of %v", c, KnownDataClasses)
+		}
+	}
 	if d.ContextLength < 0 {
 		return Description{}, errors.New("contextLength may not be negative")
 	}
@@ -70,6 +86,7 @@ func Parse(value []byte) (Description, error) {
 	}
 	d.Features = slices.Compact(slices.Sorted(slices.Values(d.Features)))
 	d.Capabilities = slices.Compact(slices.Sorted(slices.Values(d.Capabilities)))
+	d.DataClasses = slices.Compact(slices.Sorted(slices.Values(d.DataClasses)))
 	d.Aliases = slices.Compact(slices.Sorted(slices.Values(d.Aliases)))
 	return d, nil
 }

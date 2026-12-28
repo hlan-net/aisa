@@ -58,6 +58,15 @@ spec:
                   items:
                     type: string
                     enum: [tools, vision, json_mode]
+                dataClasses:
+                  description: >-
+                    The classes of data the holder allows the model to be used for through this
+                    install; public when the model's description names none. The holder's policy,
+                    not a fact about the provider. A list, not a level.
+                  type: array
+                  items:
+                    type: string
+                    enum: [public, non-public, restricted, confidential, secret]
                 endpoint:
                   description: The proxy's OpenAI-compatible base URL of this install.
                   type: string

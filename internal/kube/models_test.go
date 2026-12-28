@@ -112,7 +112,7 @@ func TestModelsFromTheCatalog(t *testing.T) {
 		consul.Instance{ID: "bad-path", Passing: true, Meta: map[string]string{"provider": "openai-compatible", "models": "skipped3", "path": "/v1/"}},
 	)
 	mt.descs.pairs = []consul.Pair{
-		{Key: "qwen3:8b", Value: []byte(`{"features": ["TextGeneration"], "contextLength": 32768, "capabilities": ["tools", "json_mode"]}`)},
+		{Key: "qwen3:8b", Value: []byte(`{"features": ["TextGeneration"], "contextLength": 32768, "capabilities": ["tools", "json_mode"], "dataClasses": ["restricted", "public"]}`)},
 		{Key: "llama3.2", Value: []byte(`{"capabilities": ["teleport"]}`)},
 	}
 	if err := mt.pass(); err != nil {
@@ -130,7 +130,21 @@ func TestModelsFromTheCatalog(t *testing.T) {
 	if caps, _, _ := unstructured.NestedStringSlice(q.Object, "spec", "capabilities"); !slices.Equal(caps, []string{"json_mode", "tools"}) {
 		t.Errorf("capabilities = %v", caps)
 	}
+	if dc, _, _ := unstructured.NestedStringSlice(q.Object, "spec", "dataClasses"); !slices.Equal(dc, []string{"public", "restricted"}) {
+		t.Errorf("dataClasses = %v", dc)
+	}
+	// A model whose description cannot be read has the default one, and so public alone.
+	ll := mt.object("llama3.2")
+	if dc, _, _ := unstructured.NestedStringSlice(ll.Object, "spec", "dataClasses"); !slices.Equal(dc, []string{"public"}) {
+		t.Errorf("dataClasses of a model with the default description = %v, want public", dc)
+	}
+	if lbl := ll.GetLabels(); lbl["dataclass.aisa.hlan.net/public"] != "true" || lbl["dataclass.aisa.hlan.net/restricted"] != "" {
+		t.Errorf("labels of a model with the default description = %v", lbl)
+	}
 	l := q.GetLabels()
+	if l["dataclass.aisa.hlan.net/public"] != "true" || l["dataclass.aisa.hlan.net/restricted"] != "true" {
+		t.Errorf("data class labels = %v", l)
+	}
 	if l["feature.aisa.hlan.net/TextGeneration"] != "true" || l["capability.aisa.hlan.net/tools"] != "true" ||
 		l[LabelManagedBy] != ManagedBy || l[LabelInstall] != "aisa" {
 		t.Errorf("labels = %v", l)
@@ -152,7 +166,7 @@ func TestModelsFromTheCatalog(t *testing.T) {
 
 func TestModelsFollowTheCatalog(t *testing.T) {
 	mt := newModelsTest(t, backend("ollama-1", "qwen3, phi4", true))
-	mt.descs.pairs = []consul.Pair{{Key: "qwen3", Value: []byte(`{"capabilities": ["tools"]}`)}}
+	mt.descs.pairs = []consul.Pair{{Key: "qwen3", Value: []byte(`{"capabilities": ["tools"], "dataClasses": ["confidential"]}`)}}
 	if err := mt.pass(); err != nil {
 		t.Fatal(err)
 	}
@@ -168,6 +182,9 @@ func TestModelsFollowTheCatalog(t *testing.T) {
 	q := mt.object("qwen3")
 	if _, ok := q.GetLabels()["capability.aisa.hlan.net/tools"]; ok {
 		t.Error("the label of a capability the model lost stayed")
+	}
+	if l := q.GetLabels(); l["dataclass.aisa.hlan.net/confidential"] != "" || l["dataclass.aisa.hlan.net/public"] != "true" {
+		t.Errorf("labels = %v: want the data class the model lost removed, and public in its place", l)
 	}
 	if avail, _, _ := unstructured.NestedBool(q.Object, "status", "available"); avail {
 		t.Error("still available with its only backend failing")

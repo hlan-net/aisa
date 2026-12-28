@@ -37,6 +37,9 @@ const modelKind = "Model"
 const (
 	labelFeature    = "feature.aisa.hlan.net/"
 	labelCapability = "capability.aisa.hlan.net/"
+	// labelDataClass is the prefix of the labels of the classes of data the holder allows a
+	// model for (#183), spec.dataClasses.
+	labelDataClass = "dataclass.aisa.hlan.net/"
 )
 
 // LabelMetered says whether a model's use is charged to the consumer's monthly budget, "true" or "false", as
@@ -299,6 +302,8 @@ func (m *Models) desired(obj string, o *offered) (map[string]any, map[string]str
 		"features": toAny(o.desc.Features),
 		"endpoint": m.opts.Endpoint,
 		"metered":  o.metered,
+		// Always present: a model without data classes in its description has public.
+		"dataClasses": toAny(o.desc.DataClasses),
 	}
 	if o.desc.ContextLength > 0 {
 		spec["contextLength"] = o.desc.ContextLength
@@ -317,6 +322,9 @@ func (m *Models) desired(obj string, o *offered) (map[string]any, map[string]str
 	}
 	for _, c := range o.desc.Capabilities {
 		l[labelCapability+c] = "true"
+	}
+	for _, c := range o.desc.DataClasses {
+		l[labelDataClass+c] = "true"
 	}
 	return spec, l
 }
@@ -363,7 +371,7 @@ func (m *Models) apply(ctx context.Context, obj string, o *offered) (bool, error
 	// Labels aisa does not set are kept; its own are made exactly the wanted ones.
 	newLabels := map[string]string{}
 	for k, v := range l {
-		if !strings.HasPrefix(k, labelFeature) && !strings.HasPrefix(k, labelCapability) {
+		if !strings.HasPrefix(k, labelFeature) && !strings.HasPrefix(k, labelCapability) && !strings.HasPrefix(k, labelDataClass) {
 			newLabels[k] = v
 		}
 	}
