@@ -392,6 +392,87 @@ for _ in $(seq 1 60); do
 done
 expect "a deregistered backend's model is no longer on offer" false "$(listed)"
 
+echo "== a group's budget"
+# Two consumers of one group, each with the Secret aisa issues its key into, share a month of
+# one token on the priced model (#157). The first uses it up; then the second is refused, and
+# with on_exhausted downgrade it is answered by the local model.
+group_budget() {
+    local budget=$1
+    consul kv put aisa/budgets/groups/team "$budget" >/dev/null
+}
+group_budget '{"monthly_tokens": 1, "on_exhausted": "reject"}'
+for c in team-a team-b; do
+    consul kv put "aisa/consumers/$c" "{\"quota_profile\": \"interactive\", \"namespace\": \"$APP_NS\", \"secret\": \"aisa-$c\", \"group\": \"team\"}" >/dev/null
+done
+secret_key() {
+    local secret=$1
+    kubectl -n "$APP_NS" get secret "$secret" -o jsonpath='{.data.OPENAI_API_KEY}' 2>/dev/null | base64 -d || true
+}
+for _ in $(seq 1 60); do
+    key_a=$(secret_key aisa-team-a)
+    key_b=$(secret_key aisa-team-b)
+    [[ -n "$key_a" && -n "$key_b" ]] && break
+    sleep 1
+done
+[[ -n "$key_a" && -n "$key_b" ]] || fail "aisa wrote the Secrets of the group's consumers"
+ok "aisa wrote the Secrets of the group's consumers"
+group_metric() {
+    local metric=$1
+    curl -fsS http://127.0.0.1:18090/metrics | awk -v n="$metric" '$1 ~ "^" n "\\{" && $1 ~ "group=\"team\"" { print $2 + 0 }' | head -n1
+}
+for _ in $(seq 1 30); do
+    [[ "$(group_metric aisa_group_budget_limit)" = 1 ]] && break
+    sleep 1
+done
+expect "aisa read the group's budget from Consul" 1 "$(group_metric aisa_group_budget_limit)"
+# answer <key> <model>: "<status> <X-Aisa-Budget-Remaining> <the answer's model> <error.code>". The
+# backend's own headers do not pass the proxy, so the model it answered for tells the backend apart.
+answer() {
+    local key=$1 model=$2 body headers
+    body=$(mktemp)
+    headers=$(curl -sS -o "$body" -D - -H "Authorization: Bearer $key" -H "$JSON_TYPE" \
+        -d "{\"model\":\"$model\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}" \
+        http://127.0.0.1:19080/v1/chat/completions | tr -d '\r')
+    printf '%s %s %s %s\n' \
+        "$(awk 'NR == 1 { print $2 }' <<<"$headers")" \
+        "$(awk -F': ' 'tolower($1) == "x-aisa-budget-remaining" { print $2 }' <<<"$headers")" \
+        "$(jq -r '.model // ""' "$body" 2>/dev/null || true)" \
+        "$(jq -r '.error.code // ""' "$body" 2>/dev/null || true)"
+    rm -f "$body"
+}
+# aisa learns the issued keys' hashes from Vault on the first request that carries them.
+for _ in $(seq 1 15); do
+    first=$(answer "$key_a" cloud-large)
+    [[ "$first" == 200* ]] && break
+    sleep 1
+done
+expect "the first consumer is served on the priced model, with the group's remainder" "200 1 cloud-large " "$first"
+for _ in $(seq 1 30); do
+    spent=$(group_metric aisa_group_budget_spent)
+    [[ "${spent:-0}" != 0 ]] && break
+    sleep 1
+done
+[[ "${spent:-0}" != 0 ]] || fail "the first consumer's tokens are charged to the group"
+ok "the first consumer's tokens are charged to the group ($spent)"
+for _ in $(seq 1 15); do
+    refused=$(answer "$key_b" cloud-large)
+    [[ "$refused" == 429* ]] && break
+    sleep 1
+done
+expect "the second consumer is refused on the priced model, by the group's budget" "429   group_budget_exhausted" "$refused"
+expect "the second consumer is served on the free model" "200 0 qwen3 " "$(answer "$key_b" qwen3)"
+group_budget '{"monthly_tokens": 1, "on_exhausted": "downgrade", "downgrade_to": "qwen3"}'
+for _ in $(seq 1 30); do
+    downgraded=$(answer "$key_b" cloud-large)
+    [[ "$downgraded" == 200* ]] && break
+    sleep 1
+done
+expect "with downgrade, the second consumer's priced request is answered by the local model" "200 0 qwen3 " "$downgraded"
+for c in team-a team-b; do
+    consul kv delete "aisa/consumers/$c" >/dev/null
+done
+consul kv delete aisa/budgets/groups/team >/dev/null
+
 echo "== admin interface"
 port_forward "$RELEASE" 18080 8080
 overview=$(curl -fsS http://127.0.0.1:18080/admin/api/overview)
