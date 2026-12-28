@@ -425,7 +425,8 @@ for _ in $(seq 1 30); do
     sleep 1
 done
 expect "aisa read the group's budget from Consul" 1 "$(group_metric aisa_group_budget_limit)"
-# answer <key> <model>: "<status> <X-Aisa-Budget-Remaining> <X-Mock-Backend> <error.code>"
+# answer <key> <model>: "<status> <X-Aisa-Budget-Remaining> <the answer's model> <error.code>". The
+# backend's own headers do not pass the proxy, so the model it answered for tells the backend apart.
 answer() {
     local key=$1 model=$2 body headers
     body=$(mktemp)
@@ -435,7 +436,7 @@ answer() {
     printf '%s %s %s %s\n' \
         "$(awk 'NR == 1 { print $2 }' <<<"$headers")" \
         "$(awk -F': ' 'tolower($1) == "x-aisa-budget-remaining" { print $2 }' <<<"$headers")" \
-        "$(awk -F': ' 'tolower($1) == "x-mock-backend" { print $2 }' <<<"$headers")" \
+        "$(jq -r '.model // ""' "$body" 2>/dev/null || true)" \
         "$(jq -r '.error.code // ""' "$body" 2>/dev/null || true)"
     rm -f "$body"
 }
@@ -445,7 +446,7 @@ for _ in $(seq 1 15); do
     [[ "$first" == 200* ]] && break
     sleep 1
 done
-expect "the first consumer is served on the priced model, with the group's remainder" "200 1 mock-cloud " "$first"
+expect "the first consumer is served on the priced model, with the group's remainder" "200 1 cloud-large " "$first"
 for _ in $(seq 1 30); do
     spent=$(group_metric aisa_group_budget_spent)
     [[ "${spent:-0}" != 0 ]] && break
@@ -459,14 +460,14 @@ for _ in $(seq 1 15); do
     sleep 1
 done
 expect "the second consumer is refused on the priced model, by the group's budget" "429   group_budget_exhausted" "$refused"
-expect "the second consumer is served on the free model" "200 0 mock-local " "$(answer "$key_b" qwen3)"
+expect "the second consumer is served on the free model" "200 0 qwen3 " "$(answer "$key_b" qwen3)"
 group_budget '{"monthly_tokens": 1, "on_exhausted": "downgrade", "downgrade_to": "qwen3"}'
 for _ in $(seq 1 30); do
     downgraded=$(answer "$key_b" cloud-large)
     [[ "$downgraded" == 200* ]] && break
     sleep 1
 done
-expect "with downgrade, the second consumer's priced request is answered by the local model" "200 0 mock-local " "$downgraded"
+expect "with downgrade, the second consumer's priced request is answered by the local model" "200 0 qwen3 " "$downgraded"
 for c in team-a team-b; do
     consul kv delete "aisa/consumers/$c" >/dev/null
 done
