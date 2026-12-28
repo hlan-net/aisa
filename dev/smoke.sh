@@ -298,7 +298,8 @@ done
 expect "groups: the group's budget from Consul (aisa_group_budget_limit)" "100" "$(group_metric aisa_group_budget_limit)"
 expect "groups: the decision's remainder is the group's, the smaller" "100" "$(decide_remaining "$key_a" "$CLOUD_LARGE")"
 group_usage() { # group_usage <n>: 30 + 30 tokens of the priced model by the first consumer
-    send_usage "{\"request_id\":\"${smoke_run_id}-group-$1\",\"consumer\":\"$group_a\",\"model\":\"cloud-large\",\"backend\":\"mock-cloud\",\"status\":200,\"prompt_tokens\":30,\"completion_tokens\":30}"
+    local n=$1
+    send_usage "{\"request_id\":\"${smoke_run_id}-group-$n\",\"consumer\":\"$group_a\",\"model\":\"cloud-large\",\"backend\":\"mock-cloud\",\"status\":200,\"prompt_tokens\":30,\"completion_tokens\":30}"
 }
 expect "groups: usage of the first consumer accepted" "200" "$(group_usage 1)"
 expect "groups: the remainder falls with the group's use" "40" "$(decide_remaining "$key_a" "$CLOUD_LARGE")"
@@ -308,8 +309,9 @@ expect "groups: the group's month has the first consumer's tokens (aisa_group_bu
 # decide_code <key> <json body>: "<status> <error.code>" of the decision
 decide_code() {
     local key=$1 body=$2
-    curl -sS -o "$body_file" -w "$HTTP_CODE" -H "Authorization: Bearer $key" -H "$JSON" -d "$body" "$AISA/v1/decide"
-    echo " $(jq -r '.error.code // ""' "$body_file")"
+    local status
+    status=$(curl -sS -o "$body_file" -w "$HTTP_CODE" -H "Authorization: Bearer $key" -H "$JSON" -d "$body" "$AISA/v1/decide")
+    printf '%s %s\n' "$status" "$(jq -r '.error.code // ""' "$body_file")"
 }
 expect "groups: the other consumer is refused on the priced model" "429 group_budget_exhausted" \
     "$(decide_code "$key_b" "$CLOUD_LARGE")"
