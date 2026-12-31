@@ -669,20 +669,25 @@ function renderProviders(items) {
   }
 }
 
+// lookupVaultToken asks Vault whose token the session has. A token that Vault no longer accepts
+// is of no use, so it is forgotten and asked for again; null then, and when Vault did not answer.
+async function lookupVaultToken() {
+  try {
+    return await vaultApi('/vault/self');
+  } catch (err) {
+    if (err.code === 'vault_forbidden' || err.code === 'vault_token_required') forgetVaultToken();
+    return null;
+  }
+}
+
 async function loadProviders() {
   if (!vaultToken()) {
     renderVaultToken(null);
     renderProviders(null);
     return;
   }
-  let self;
-  try {
-    self = await vaultApi('/vault/self');
-  } catch (err) {
-    // A token that Vault no longer accepts is of no use: ask for another.
-    if (err.code === 'vault_forbidden' || err.code === 'vault_token_required') forgetVaultToken();
-    return;
-  }
+  const self = await lookupVaultToken();
+  if (!self) return;
   renderVaultToken(self);
   try {
     renderProviders(await vaultApi('/providers'));
@@ -726,8 +731,11 @@ async function handleSaveProvider(e) {
     closeProvider();
     showToast(`Credential '${name}' written to Vault${res.version ? ` (version ${res.version})` : ''}`, 'success');
     await loadProviders();
-  } catch (_err) {
-    // API error notification is handled in api(); the form stays open for another try.
+  } catch (err) {
+    // API error notification is handled in api(); the form stays open for another try. Vault
+    // refuses a write for a token it no longer accepts and for one whose policies do not allow
+    // the path: only the first is a token to forget, so ask Vault which it was.
+    if (err.code === 'vault_forbidden' || err.code === 'vault_token_required') await lookupVaultToken();
   }
 }
 

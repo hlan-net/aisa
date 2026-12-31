@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/hlan-net/aisa/internal/consumers"
 	"github.com/hlan-net/aisa/internal/vault"
@@ -205,7 +206,7 @@ func checkProviderKey(key string) string {
 		return "api_key has white space at its start or end"
 	}
 	for _, c := range key {
-		if c < 0x20 || c == 0x7f {
+		if unicode.IsControl(c) {
 			return "api_key has a control character in it"
 		}
 	}

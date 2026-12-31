@@ -290,6 +290,7 @@ func TestProviderCredentialRequestsThatAreRefused(t *testing.T) {
 		"a body that is not JSON":       {"/admin/api/providers/gemini", providerKey},
 		"a trailing newline":            {"/admin/api/providers/gemini", `{"api_key":"` + providerKey + `\n"}`},
 		"a control character":           {"/admin/api/providers/gemini", `{"api_key":"sk-\u0000abc"}`},
+		"a C1 control character":        {"/admin/api/providers/gemini", `{"api_key":"sk-\u0085abc"}`},
 		"too long":                      {"/admin/api/providers/gemini", `{"api_key":"` + long + `"}`},
 	} {
 		w := serveReq(h, elevatedRequest(http.MethodPut, c.target, holderToken, c.body))
