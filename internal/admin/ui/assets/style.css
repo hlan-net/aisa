@@ -600,8 +600,7 @@ form { padding: 20px; }
 .vault-token-form .btn { margin-bottom: 22px; }
 .vault-token-form.hidden,
 .vault-token-info.hidden { display: none; }
-.vault-token-info { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.vault-token-info { padding-top: 12px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .form-group input[readonly] { color: var(--text-muted); }
 .mb-4 { margin-bottom: 16px; }
-.vault-token-info { padding-top: 12px; }

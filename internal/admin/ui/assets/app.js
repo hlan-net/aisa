@@ -729,7 +729,8 @@ async function handleSaveProvider(e) {
   try {
     const res = await vaultApi('/providers/' + encodeURIComponent(name), { method: 'PUT', body: JSON.stringify({ api_key: key }) });
     closeProvider();
-    showToast(`Credential '${name}' written to Vault${res.version ? ` (version ${res.version})` : ''}`, 'success');
+    const version = res.version ? ` (version ${res.version})` : '';
+    showToast(`Credential '${name}' written to Vault${version}`, 'success');
     await loadProviders();
   } catch (err) {
     // API error notification is handled in api(); the form stays open for another try. Vault

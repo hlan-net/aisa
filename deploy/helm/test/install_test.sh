@@ -536,7 +536,8 @@ expect "admin: the credential is in Vault" rotated-provider-key \
 expect "admin: the list names the credential and has no value" '[{"name":"cloud"}]' \
     "$(curl -fsS -H "X-Vault-Token: $holder_token" "$providers_api" | jq -c .)"
 rendered_key() {
-    "${K[@]}" exec "deploy/$RELEASE-apisix" -c consul-template -- grep -c "Bearer $1" /rendered/apisix.yaml || true
+    local key=$1
+    "${K[@]}" exec "deploy/$RELEASE-apisix" -c consul-template -- grep -c "Bearer $key" /rendered/apisix.yaml || true
 }
 for _ in $(seq 1 90); do
     [[ "$(rendered_key rotated-provider-key)" -ge 1 ]] && break
