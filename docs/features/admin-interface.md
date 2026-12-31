@@ -2,7 +2,7 @@
 
 ## Concept
 
-aisa provides an embedded Web UI and REST Administration API at `/admin` to inspect and manage consumers, quota profiles, the monthly budgets of the consumers and of their groups, backends, and models without requiring direct manipulation of Consul KV and Vault KV v2 storage paths.
+aisa provides an embedded Web UI and REST Administration API at `/admin` to inspect and manage consumers, quota profiles, the monthly budgets of the consumers and of their groups, provider credentials, backends, and models without requiring direct manipulation of Consul KV and Vault KV v2 storage paths.
 
 The administration interface follows aisa's core design principles:
 - **Consul and Vault remain the sources of truth**: the admin interface reads from and writes to Consul KV and Vault KV v2. It stores nothing in local process memory or separate databases.
@@ -69,6 +69,19 @@ The link to aisa's raw metrics (`/metrics`) is offered only when aisa serves the
 - Shows aisa's documentation, the Markdown under `docs/` of the release the binary was built from, rendered to HTML. The files are embedded in the binary (`docs/docs.go`), so the view works airgapped and always matches the running version.
 - aisa renders each document once at start-up (GFM: tables, strikethrough, task lists, autolinks); raw HTML in the Markdown is omitted, not rendered. Headings get the same anchors as on GitHub.
 - A link to another document opens it in the view (`/admin/?doc=concepts/VAULT.md#consumer-credentials`, which can also be bookmarked); a link to any other file of the repository, such as `ROADMAP.md`, opens it on GitHub.
+
+### 7. Provider Credentials
+- **What it is**: the key of a provider account, in Vault at `secret/aisa/providers/<key>` with the field `api_key` ([`VAULT.md`](../concepts/VAULT.md#provider-keys)), named by a backend's `key`. The Provider Credentials tab lists the names and writes a key: a new credential, or a new version of an existing one (`Replace Key`). The proxy renders the new key into its config the next time it reads the secret.
+- **Written with your own Vault token**: aisa's own identity may neither read nor write a provider credential, and gets no such right: the service that answers the consumers holds no provider's key. The tab asks for a Vault token that you fetched yourself from the Vault you trust, for example with `vault login`, shows whose it is (its display name, policies and remaining time, from Vault), and sends it with each request of the tab in the header `X-Vault-Token`. aisa passes it to Vault for the calls of that request and keeps it no longer: Vault's policies decide whether the write is allowed, and Vault's audit log names you, not aisa.
+- **Where the token is kept**: in the browser tab's `sessionStorage`, so that a reload does not ask again. It ends with the tab, is never put in `localStorage`, and `Forget Token` removes it at once. A token that Vault no longer accepts is dropped and asked for again.
+- **A value goes in and does not come out**: the key is not shown, returned or logged after it is entered. No endpoint reads a credential's value, and the list has names only.
+- **What the token needs**: Vault's default policy (for the lookup of whose token it is), and on the KV v2 mount:
+  ```hcl
+  path "secret/data/aisa/providers/*"   { capabilities = ["create", "update"] }
+  path "secret/metadata/aisa/providers" { capabilities = ["list"] }
+  ```
+  Without `list` the tab says so and can still write a credential by name.
+- A write replaces the secret's data with `api_key` alone: a field that someone added beside it is not in the new version (KV v2 keeps the earlier versions). A credential that Vault issues ([`VAULT.md`](../concepts/VAULT.md#credentials-that-vault-issues)) is not under this path and is not listed. Deleting a credential, its metadata and expiry, and the backend, price and provider budget that go with it are not in the interface yet.
 
 ---
 
@@ -184,6 +197,25 @@ Returns system status, readiness probe states, and entity counts, and `metrics_a
 - `DELETE /admin/api/group-budgets/{group}`
   Removes a group's budget; 404 when it has none. The group's consumers stay in it.
 
+### Provider credentials
+These three requests are made with the user's own Vault token, in the header `X-Vault-Token`. aisa uses it for the Vault calls of the request and does not store or log it. None of them returns a credential's value. They are answered with `Cache-Control: no-store`, and an error has a `code` beside `error`:
+
+| Status | `code` | When |
+|---|---|---|
+| 403 | `tls_required` | The request did not arrive over TLS, as far as aisa can tell ([Security Considerations](#security-considerations)). Checked first, before the token is looked at |
+| 401 | `vault_token_required` | No `X-Vault-Token` |
+| 403 | `vault_forbidden` | Vault refused the call: the token is not valid, or its policies do not allow the path. Nothing is written |
+| 502 | | Vault did not answer, or answered something else |
+
+- `GET /admin/api/vault/self`
+  Whose token it is, from Vault's `auth/token/lookup-self`: `{"display_name": "oidc-holder", "policies": ["default", "aisa-holder"], "ttl": 2700}`. `ttl` is the seconds the token has left, 0 for one that does not expire.
+- `GET /admin/api/providers`
+  The names of the credentials under `secret/aisa/providers/`, sorted: `[{"name": "gemini"}, {"name": "openai"}]`; an empty list when there are none.
+- `PUT /admin/api/providers/{key}`
+  Writes the credential as a new version of `secret/aisa/providers/<key>`, body `{"api_key": "…"}`. Answers `{"name": "gemini", "version": 3}`, the version Vault wrote. 400 for a `{key}` that is not a valid name (the rules of a consumer's name), and for an `api_key` that is missing, empty, longer than 8 KiB, or has white space at its ends or a control character in it.
+
+There is no request that deletes a credential or reads its value.
+
 ### Backends & Models
 - `GET /admin/api/backends`
   Lists instances of `aisa-backend` discovered from the Consul service catalog.
@@ -230,6 +262,8 @@ admin:
 ## Security Considerations
 
 - **No Built-in Authentication**: The `/admin` Web UI and `/admin/api` management endpoints perform no internal authentication. In-cluster, the API port is reachable by the proxy and by any pod if NetworkPolicies are disabled. Ingress authentication annotations protect only the Ingress path, not internal ClusterIP calls. When exposing `/admin` externally, always configure authentication annotations on the Ingress (such as Traefik forward-auth, OIDC, or oauth2-proxy). For this reason, the admin interface is disabled by default (`AISA_ADMIN_ENABLED=false` and `admin.enabled=false`).
+- **Requests with a Vault token need TLS**: the requests for provider credentials carry the user's own Vault token, so aisa refuses them with 403 `tls_required` unless one of these holds: aisa itself received the request over TLS; the peer is the machine aisa runs on, which is what a `kubectl port-forward` or a tunnel to the pod looks like; or the request has `X-Forwarded-Proto: https`, which an ingress that terminates TLS sets. aisa takes that header as it is. Anyone who reaches aisa's port directly can set it too, so the check stops a mistake, such as an ingress without TLS or a script inside the cluster, and does not stop someone who means to send a token in the clear. Between the ingress and aisa the request is plain HTTP inside the cluster, as every request to aisa is. The admin interface is still without a login of its own: exposed through an ingress, it belongs behind authentication, and whatever stands in front must pass `X-Vault-Token` on.
+- **A Vault token asks for trust in aisa**: the token you give can do in Vault whatever its policies allow, and for the length of a request aisa holds it. aisa uses it for the listed calls only and never writes it to a log, an error or a response, but a token with only the rights above, and a short lifetime, limits what that trust covers.
 - **CSRF & Request Validation**: Mutating API endpoints (`POST`, `PUT`, `DELETE`) require `Content-Type: application/json` and reject cross-site browser requests (`Sec-Fetch-Site: cross-site`), preventing CSRF attacks when deployed behind cookie-authenticated forward-auth proxies.
 - **Name Restrictions**: Declared consumer names and quota profile names must start with an alphanumeric character and are strictly limited to `[A-Za-z0-9][A-Za-z0-9._-]*` (1 to 253 characters, excluding `.` and `..`) and cannot be `unknown`.
 - **Vault and Consul ACLs**: aisa interacts with Consul and Vault using its configured service tokens. In production Kubernetes clusters, aisa authenticates via Kubernetes ServiceAccount auth to Vault and obtains Consul ACL tokens via Vault Agent. Consumer key deletion permanently purges metadata and versions via `DELETE secret/metadata/aisa/consumers/<name>`, requiring the `delete` capability on metadata.

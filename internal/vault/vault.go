@@ -167,12 +167,20 @@ func New(o Options) (*Client, error) {
 // Subdirectories end in "/". A path without keys returns ErrNotFound. An answer without
 // data.keys is not from Vault and is an error, so it cannot pass for an empty list.
 func (c *Client) List(ctx context.Context, mount, path string) ([]string, error) {
+	return list(ctx, c.authed, mount, path)
+}
+
+// call performs one request to Vault: Client.authed with aisa's own token, or a TokenClient's
+// with the token it was given.
+type call func(ctx context.Context, method, path string, body []byte, out any) error
+
+func list(ctx context.Context, do call, mount, path string) ([]string, error) {
 	var out struct {
 		Data *struct {
 			Keys *[]string `json:"keys"`
 		} `json:"data"`
 	}
-	if err := c.authed(ctx, "LIST", mount+"/metadata/"+path, nil, &out); err != nil {
+	if err := do(ctx, "LIST", mount+"/metadata/"+path, nil, &out); err != nil {
 		return nil, err
 	}
 	if out.Data == nil || out.Data.Keys == nil {
@@ -182,7 +190,7 @@ func (c *Client) List(ctx context.Context, mount, path string) ([]string, error)
 }
 
 // errNoEnvelope: a successful answer lacks the fields that Vault always sends.
-var errNoEnvelope = errors.New("answer is not a Vault KV v2 answer")
+var errNoEnvelope = errors.New("answer is not a Vault answer")
 
 // Read returns the current version of a KV v2 secret's data. A deleted or destroyed version
 // returns ErrNotFound. Any other answer without data.data is an error.
@@ -228,6 +236,13 @@ func (c *Client) ReadVersion(ctx context.Context, mount, path string) (map[strin
 // Otherwise it returns ErrConflict and writes nothing, so a write never undoes one it did not read.
 // One write is atomic.
 func (c *Client) Write(ctx context.Context, mount, path string, data map[string]any, cas int) error {
+	_, err := write(ctx, c.authed, mount, path, data, cas)
+	return err
+}
+
+// write is Write through do; it returns the number of the version written, 0 when Vault's
+// answer does not say.
+func write(ctx context.Context, do call, mount, path string, data map[string]any, cas int) (int, error) {
 	var (
 		body []byte
 		err  error
@@ -238,16 +253,24 @@ func (c *Client) Write(ctx context.Context, mount, path string, data map[string]
 		body, err = json.Marshal(map[string]any{"data": data})
 	}
 	if err != nil {
-		return fmt.Errorf("encode %s/data/%s: %w", mount, path, err)
+		return 0, fmt.Errorf("encode %s/data/%s: %w", mount, path, err)
 	}
-	err = c.authed(ctx, http.MethodPost, mount+"/data/"+path, body, nil)
+	var out struct {
+		Data *struct {
+			Version int `json:"version"`
+		} `json:"data"`
+	}
+	err = do(ctx, http.MethodPost, mount+"/data/"+path, body, &out)
 	var se *StatusError
 	if errors.As(err, &se) && se.Code == http.StatusBadRequest && slices.ContainsFunc(se.Errors, func(e string) bool {
 		return strings.Contains(e, "check-and-set")
 	}) {
-		return fmt.Errorf("vault POST %s/data/%s: %w", mount, path, ErrConflict)
+		return 0, fmt.Errorf("vault POST %s/data/%s: %w", mount, path, ErrConflict)
 	}
-	return err
+	if err != nil || out.Data == nil {
+		return 0, err
+	}
+	return out.Data.Version, nil
 }
 
 // Delete permanently removes a KV v2 secret and its metadata: <mount>/metadata/<path>.
@@ -400,7 +423,8 @@ func (c *Client) do(ctx context.Context, method, path, token string, body []byte
 		}
 		return &StatusError{Code: resp.StatusCode, Errors: errs}
 	}
-	if out == nil {
+	// An answer without a body leaves out as it is: each caller checks the fields it needs.
+	if out == nil || len(bytes.TrimSpace(data)) == 0 {
 		return nil
 	}
 	// Numbers in a secret's data stay as written (json.Number): aisa writes back the fields it

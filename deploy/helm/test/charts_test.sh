@@ -239,4 +239,11 @@ case "$(alerts "$OUT/rule-no-quotas.yaml")" in
 esac
 echo "ok: the PrometheusRule has the documented alerts, on aisa's metrics only"
 
+# aisa's own Vault policy never covers the provider credentials: they are written with the
+# user's own token (#133), and read by the proxy's renderer only.
+awk '/^resource "vault_policy" "aisa" \{/{p = 1; next} /^resource /{p = 0} p' "$ROOT/terraform/main.tf" >"$OUT/aisa-policy.tf"
+[[ -s "$OUT/aisa-policy.tf" ]] || fail "vault_policy.aisa not found in terraform/main.tf"
+! grep -q 'providers' "$OUT/aisa-policy.tf" || fail "vault_policy.aisa has a path of the provider credentials"
+echo "ok: aisa's Vault policy has no path of the provider credentials"
+
 echo "ok: all chart tests passed"
