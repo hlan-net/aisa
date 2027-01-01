@@ -25,6 +25,7 @@
     <button class="nav-tab" data-tab="groups">Groups</button>
     <button class="nav-tab" data-tab="quotas">Quota Profiles</button>
     <button class="nav-tab" data-tab="backends">Backends & Models</button>
+    <button class="nav-tab" data-tab="providers">Provider Credentials</button>
     <button class="nav-tab" data-tab="docs">Documentation</button>
   </nav>
 
@@ -207,6 +208,47 @@
       </div>
     </section>
 
+    <!-- Provider Credentials Tab -->
+    <section id="tab-providers" class="tab-content">
+      <div class="section-header">
+        <div>
+          <h2>Provider Credentials</h2>
+          <p class="section-desc">The keys of the provider accounts in Vault (<code>secret/aisa/providers/&lt;key&gt;</code>), named by a backend's <code>key</code>. aisa's own identity may neither read nor write them: they are listed and written with your own Vault token. A value is never shown again.</p>
+        </div>
+        <button id="provider-add" class="btn btn-primary" style="white-space:nowrap" onclick="openProvider('')" disabled>+ Provider Credential</button>
+      </div>
+
+      <div class="card mb-4">
+        <h3>Your Vault token</h3>
+        <form id="form-vault-token" class="vault-token-form" onsubmit="handleUseVaultToken(event)">
+          <div class="form-group">
+            <label for="vault-token">Vault token</label>
+            <input type="password" id="vault-token" required autocomplete="off" spellcheck="false" placeholder="hvs.…">
+            <small>A token you got from your Vault yourself, such as with <code>vault login</code>. It is kept in this browser tab only, until the tab is closed, and sent to aisa with the requests of this section; aisa passes it to Vault and does not keep it.</small>
+          </div>
+          <button type="submit" class="btn btn-primary">Use Token</button>
+        </form>
+        <div id="vault-token-info" class="vault-token-info hidden">
+          <div id="vault-token-self"></div>
+          <button type="button" class="btn btn-secondary" onclick="forgetVaultToken()">Forget Token</button>
+        </div>
+      </div>
+
+      <div class="card table-card">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Credential</th>
+              <th class="text-right">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="providers-table-body">
+            <tr><td colspan="2" class="text-center">Give a Vault token to list the credentials.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
     <!-- Documentation Tab -->
     <section id="tab-docs" class="tab-content">
       <div class="docs-layout">
@@ -367,6 +409,32 @@
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" onclick="closeModal('modal-group')">Cancel</button>
           <button type="submit" class="btn btn-primary">Save Group</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Provider Credential -->
+  <div id="modal-provider" class="modal-overlay hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="provider-title">Provider Credential</h3>
+        <button class="btn-close" onclick="closeProvider()">&times;</button>
+      </div>
+      <form id="form-provider" onsubmit="handleSaveProvider(event)" autocomplete="off">
+        <div class="form-group">
+          <label for="provider-name">Name *</label>
+          <input type="text" id="provider-name" required placeholder="e.g. gemini" pattern="^[A-Za-z0-9][A-Za-z0-9._\-]*$">
+          <small>The <code>key</code> that a backend names in Consul's catalog, and the name of the provider account's budget.</small>
+        </div>
+        <div class="form-group">
+          <label for="provider-key">API key *</label>
+          <input type="password" id="provider-key" required autocomplete="new-password" spellcheck="false">
+          <small>Written to Vault as a new version with your token. It is not shown, returned or logged after this.</small>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" onclick="closeProvider()">Cancel</button>
+          <button type="submit" class="btn btn-primary">Write to Vault</button>
         </div>
       </form>
     </div>

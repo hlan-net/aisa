@@ -32,6 +32,8 @@ type fakeVault struct {
 	// ok, when set, is the body of a 200 that answers every request for data.
 	ok      string
 	lookups int
+	// self, when set, is the data of the answer to lookup-self.
+	self string
 }
 
 func newFakeVault(t *testing.T) (*fakeVault, *httptest.Server) {
@@ -58,6 +60,10 @@ func (f *fakeVault) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case path == "auth/token/lookup-self":
 		f.lookups++
+		if f.self != "" {
+			_, _ = w.Write([]byte(`{"data":` + f.self + `}`))
+			return
+		}
 		_, _ = w.Write([]byte(`{"data":{}}`))
 	case f.denied[path]:
 		writeStatus(w, http.StatusForbidden, `{"errors":["1 error occurred:\n\t* permission denied\n\n"]}`)

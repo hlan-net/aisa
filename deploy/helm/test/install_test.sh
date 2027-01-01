@@ -509,6 +509,48 @@ fi
 del_code=$(curl -s -o /dev/null -w '%{http_code}' -X DELETE http://127.0.0.1:18080/admin/api/consumers/admin-user)
 expect "admin: deleted consumer status" 200 "$del_code"
 
+# A provider credential is written with the user's own Vault token (#133). The port-forward
+# reaches aisa from the pod's own loopback address, so the request needs no TLS.
+providers_api=http://127.0.0.1:18080/admin/api/providers
+put_provider() {
+    local token=$1 key=$2
+    curl -s -o /dev/null -w '%{http_code}' -X PUT -H "$JSON_TYPE" ${token:+-H "X-Vault-Token: $token"} \
+        -d "{\"api_key\":\"$key\"}" "$providers_api/cloud"
+}
+vault policy write aisa-holder - >/dev/null <<'HCL'
+path "secret/data/aisa/providers/*" { capabilities = ["create", "update"] }
+path "secret/metadata/aisa/providers" { capabilities = ["list"] }
+HCL
+# A token with the policy of aisa's own identity, and one with a holder's.
+own_token=$(vault token create -policy=aisa -ttl=10m -field=token)
+holder_token=$(vault token create -policy=aisa-holder -ttl=10m -display-name=holder -field=token)
+expect "admin: a provider credential without a token" 401 "$(put_provider "" refused-key)"
+expect "admin: a provider credential with the rights of aisa's own identity" 403 "$(put_provider "$own_token" refused-key)"
+expect "admin: the refused writes left the credential as it was" test-provider-key \
+    "$(vault kv get -field=api_key secret/aisa/providers/cloud)"
+expect "admin: whose token it is" token-holder \
+    "$(curl -fsS -H "X-Vault-Token: $holder_token" http://127.0.0.1:18080/admin/api/vault/self | jq -r .display_name)"
+expect "admin: a provider credential with a holder's token" 200 "$(put_provider "$holder_token" rotated-provider-key)"
+expect "admin: the credential is in Vault" rotated-provider-key \
+    "$(vault kv get -field=api_key secret/aisa/providers/cloud)"
+expect "admin: the list names the credential and has no value" '[{"name":"cloud"}]' \
+    "$(curl -fsS -H "X-Vault-Token: $holder_token" "$providers_api" | jq -c .)"
+rendered_key() {
+    local key=$1
+    "${K[@]}" exec "deploy/$RELEASE-apisix" -c consul-template -- grep -c "Bearer $key" /rendered/apisix.yaml || true
+}
+for _ in $(seq 1 90); do
+    [[ "$(rendered_key rotated-provider-key)" -ge 1 ]] && break
+    sleep 1
+done
+[[ "$(rendered_key rotated-provider-key)" -ge 1 ]] || fail "admin: the proxy did not render the backend with the new key"
+ok "admin: the proxy rendered the backend with the new key"
+expect "admin: the old key is no longer rendered" 0 "$(rendered_key test-provider-key)"
+if "${K[@]}" logs "deploy/$RELEASE" --all-containers 2>/dev/null | grep -q -e "$holder_token" -e "$own_token" -e rotated-provider-key; then
+    fail "admin: a Vault token or the credential is in aisa's log"
+fi
+ok "admin: neither a token nor the credential is in aisa's log"
+
 echo "== NetworkPolicy"
 # probe_aisa <name> <url> [labels]: asks url from a new pod with these labels. /healthz answers on
 # both of aisa's ports, so it shows whether the pod reaches the port at all.

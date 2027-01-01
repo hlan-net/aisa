@@ -53,6 +53,9 @@ type Options struct {
 	// MetricsAddr is the address /metrics is served on when that is not the address of the
 	// admin interface; empty when /metrics is served beside it.
 	MetricsAddr string
+	// UserVault returns Vault as the given token sees it, for the writes that aisa's own identity
+	// may not make (providers.go); nil when aisa has no Vault.
+	UserVault func(token string) UserVault
 }
 
 // Handler serves both the admin JSON API and the embedded web dashboard.
@@ -127,6 +130,9 @@ func (h *Handler) routes() {
 	h.mux.HandleFunc("GET /admin/api/group-budgets/{group}", h.getGroupBudget)
 	h.mux.HandleFunc("PUT /admin/api/group-budgets/{group}", protectJSON(h.putGroupBudget))
 	h.mux.HandleFunc("DELETE /admin/api/group-budgets/{group}", protectJSON(h.deleteGroupBudget))
+	h.mux.HandleFunc("GET /admin/api/vault/self", h.elevated(h.vaultSelf))
+	h.mux.HandleFunc("GET /admin/api/providers", h.elevated(h.listProviders))
+	h.mux.HandleFunc("PUT /admin/api/providers/{key}", h.elevated(h.putProvider))
 	h.mux.HandleFunc("GET /admin/api/backends", h.listBackends)
 	h.mux.HandleFunc("GET /admin/api/models", h.listModels)
 	h.mux.HandleFunc("GET /admin/api/docs", h.listDocs)

@@ -32,6 +32,7 @@ function setupActionDelegation() {
     else if (action === 'edit-budget') openBudget(name);
     else if (action === 'edit-group') openGroup(name);
     else if (action === 'edit-group-budget') openGroupBudget(name);
+    else if (action === 'replace-provider') openProvider(name);
   });
 }
 
@@ -47,6 +48,7 @@ function setupTabs() {
       if (tab.dataset.tab === 'groups') void loadGroups();
       if (tab.dataset.tab === 'quotas') void loadQuotas();
       if (tab.dataset.tab === 'backends') void loadBackends();
+      if (tab.dataset.tab === 'providers') void loadProviders();
       if (tab.dataset.tab === 'docs') void loadDocs();
     });
   });
@@ -67,7 +69,9 @@ async function api(path, options = {}) {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error(data.error || `HTTP ${res.status}`);
+      const err = new Error(data.error || `HTTP ${res.status}`);
+      err.code = data.code || '';
+      throw err;
     }
     return data;
   } catch (err) {
@@ -599,6 +603,143 @@ async function loadBackends() {
     modelsContainer.innerHTML = `<div style="color:var(--danger)">Failed to load models: ${escapeHTML(err.message)}</div>`;
   }
 }
+
+// Provider credentials: listed and written with the user's own Vault token.
+// The token is kept in sessionStorage only: it ends with the tab, it is never put in
+// localStorage, and aisa keeps it no longer than the request that carries it.
+const VAULT_TOKEN_KEY = 'aisa.vaultToken';
+
+function vaultToken() {
+  return sessionStorage.getItem(VAULT_TOKEN_KEY) || '';
+}
+
+// vaultApi is api() with the user's Vault token.
+function vaultApi(path, options = {}) {
+  return api(path, { ...options, headers: { ...options.headers, 'X-Vault-Token': vaultToken() } });
+}
+
+function forgetVaultToken() {
+  sessionStorage.removeItem(VAULT_TOKEN_KEY);
+  renderVaultToken(null);
+  renderProviders(null);
+}
+
+function formatTTL(seconds) {
+  if (!seconds) return 'does not expire';
+  if (seconds < 90) return `expires in ${seconds} s`;
+  if (seconds < 5400) return `expires in ${Math.round(seconds / 60)} min`;
+  return `expires in ${Math.round(seconds / 3600)} h`;
+}
+
+// renderVaultToken shows whose token the session has (self, from /vault/self), or the form
+// that asks for one.
+function renderVaultToken(self) {
+  document.getElementById('form-vault-token').classList.toggle('hidden', Boolean(self));
+  document.getElementById('vault-token-info').classList.toggle('hidden', !self);
+  document.getElementById('provider-add').disabled = !self;
+  if (!self) return;
+  const policies = (self.policies || []).map(p => `<code>${escapeHTML(p)}</code>`).join(', ') || 'none';
+  document.getElementById('vault-token-self').innerHTML =
+    `<strong>${escapeHTML(self.display_name || 'token')}</strong> · policies ${policies} · ${escapeHTML(formatTTL(self.ttl))}`;
+}
+
+// renderProviders fills the table: null without a token, an Error for a list Vault refused.
+function renderProviders(items) {
+  const tbody = document.getElementById('providers-table-body');
+  const message = (text, color) =>
+    `<tr><td colspan="2" class="text-center" style="color:var(${color}); padding:24px;">${escapeHTML(text)}</td></tr>`;
+  if (items === null) {
+    tbody.innerHTML = message('Give a Vault token to list the credentials.', '--text-muted');
+  } else if (items instanceof Error) {
+    const why = items.code === 'vault_forbidden'
+      ? 'Vault does not let this token list the credentials. It may still be allowed to write one.'
+      : `Failed to list the credentials: ${items.message}`;
+    tbody.innerHTML = message(why, items.code === 'vault_forbidden' ? '--warning' : '--danger');
+  } else if (items.length === 0) {
+    tbody.innerHTML = message('No provider credentials in Vault.', '--text-muted');
+  } else {
+    tbody.innerHTML = items.map(p => `
+      <tr>
+        <td><strong>${escapeHTML(p.name)}</strong></td>
+        <td class="text-right">
+          <button class="btn btn-outline" style="padding:3px 8px; font-size:11px;" data-action="replace-provider" data-name="${escapeHTML(p.name)}">Replace Key</button>
+        </td>
+      </tr>
+    `).join('');
+  }
+}
+
+// lookupVaultToken asks Vault whose token the session has. A token that Vault no longer accepts
+// is of no use, so it is forgotten and asked for again; null then, and when Vault did not answer.
+async function lookupVaultToken() {
+  try {
+    return await vaultApi('/vault/self');
+  } catch (err) {
+    if (err.code === 'vault_forbidden' || err.code === 'vault_token_required') forgetVaultToken();
+    return null;
+  }
+}
+
+async function loadProviders() {
+  if (!vaultToken()) {
+    renderVaultToken(null);
+    renderProviders(null);
+    return;
+  }
+  const self = await lookupVaultToken();
+  if (!self) return;
+  renderVaultToken(self);
+  try {
+    renderProviders(await vaultApi('/providers'));
+  } catch (err) {
+    renderProviders(err);
+  }
+}
+
+async function handleUseVaultToken(e) {
+  e.preventDefault();
+  const input = document.getElementById('vault-token');
+  const token = input.value.trim();
+  input.value = '';
+  if (!token) return;
+  sessionStorage.setItem(VAULT_TOKEN_KEY, token);
+  await loadProviders();
+}
+
+function openProvider(name) {
+  document.getElementById('form-provider').reset();
+  const nameInput = document.getElementById('provider-name');
+  nameInput.value = name;
+  nameInput.readOnly = Boolean(name);
+  document.getElementById('provider-title').textContent = name ? `Replace the key of ${name}` : 'New Provider Credential';
+  openModal('modal-provider');
+  document.getElementById(name ? 'provider-key' : 'provider-name').focus();
+}
+
+// closeProvider also empties the form, so that the key does not stay in the page.
+function closeProvider() {
+  document.getElementById('form-provider').reset();
+  closeModal('modal-provider');
+}
+
+async function handleSaveProvider(e) {
+  e.preventDefault();
+  const name = document.getElementById('provider-name').value.trim();
+  const key = document.getElementById('provider-key').value.trim();
+  try {
+    const res = await vaultApi('/providers/' + encodeURIComponent(name), { method: 'PUT', body: JSON.stringify({ api_key: key }) });
+    closeProvider();
+    const version = res.version ? ` (version ${res.version})` : '';
+    showToast(`Credential '${name}' written to Vault${version}`, 'success');
+    await loadProviders();
+  } catch (err) {
+    // API error notification is handled in api(); the form stays open for another try. Vault
+    // refuses a write for a token it no longer accepts and for one whose policies do not allow
+    // the path: only the first is a token to forget, so ask Vault which it was.
+    if (err.code === 'vault_forbidden' || err.code === 'vault_token_required') await lookupVaultToken();
+  }
+}
+
 
 // Documentation
 let docsIndex = null;

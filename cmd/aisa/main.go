@@ -255,7 +255,9 @@ func run(args []string) error {
 
 	var adminHandler http.Handler
 	if cfg.Admin.Enabled {
-		adminHandler = admin.New(cc, vc, m, log.With("component", "admin"), adminOptions(cfg, budgetUsage, groupUsage), checks...)
+		opts := adminOptions(cfg, budgetUsage, groupUsage)
+		opts.UserVault = func(token string) admin.UserVault { return vc.WithToken(token) }
+		adminHandler = admin.New(cc, vc, m, log.With("component", "admin"), opts, checks...)
 	}
 
 	if cfg.Kubernetes.Enabled {

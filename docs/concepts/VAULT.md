@@ -18,6 +18,7 @@ The mount name (`secret/`) and the `aisa/` prefix are configurable in the Terraf
 |---|---|---|---|
 | aisa | Kubernetes auth, role `aisa` | `secret/aisa/consumers/*` (KV v2; reads, and creates and updates the hashes of the keys it issues), `consul/creds/aisa` (its Vault Agent) | Validates consumer credentials in `/v1/decide`; issues the keys of consumers with a Secret ([`KUBERNETES_OBJECTS.md`](./KUBERNETES_OBJECTS.md#the-consumers-secret)); reads the consumers' declarations, quota profiles and catalog from Consul with that token |
 | consul-template (next to the gateway) | Kubernetes auth, role `aisa-render` | `secret/aisa/providers/*` (KV v2), `consul/creds/aisa-render`, and the paths of [credentials that Vault issues](#credentials-that-vault-issues) that the holder adds | Renders provider keys into the gateway config |
+| The holder, through aisa's admin interface | The holder's own token, sent with the request (`X-Vault-Token`) | Writes `secret/aisa/providers/*` and lists the names; reads no value | Enters a provider credential without the Vault CLI ([`admin-interface.md`](../features/admin-interface.md#7-provider-credentials), [#133](https://github.com/hlan-net/aisa/issues/133)) |
 
 The Consul tokens are dynamic: how often they rotate, and what a rotation does to the readers, is in [`CONSUL.md`](./CONSUL.md#acls).
 
@@ -28,6 +29,13 @@ path "secret/data/aisa/consumers/*"     { capabilities = ["create", "read", "upd
 path "secret/metadata/aisa/consumers"   { capabilities = ["list"] }
 path "secret/metadata/aisa/consumers/*" { capabilities = ["list", "delete"] }
 path "consul/creds/aisa"                { capabilities = ["read"] }
+```
+
+aisa's policy has no path under `providers/`, and gets none: the service that answers the consumers holds no provider's key. When the holder enters a provider credential in the admin interface, aisa makes that one write with the token the holder gave, for the length of the request, and never with its own; Vault's policies decide whether it is allowed, and Vault's audit log names the holder. A policy for such a token:
+
+```hcl
+path "secret/data/aisa/providers/*"   { capabilities = ["create", "update"] }
+path "secret/metadata/aisa/providers" { capabilities = ["list"] }
 ```
 
 ## Consumer credentials
@@ -63,6 +71,8 @@ Clients authenticate with **JWTs from Vault's identity/OIDC provider** instead o
 secret/aisa/providers/openai   api_key=<key>
 ```
 A backend in Consul names its secret with the service meta `key` (`key = "openai"` for the one above). consul-template renders these into the gateway config (for APISIX, the `ai-proxy-multi` `auth.header`) inside the pod. It reads a secret again after `default_lease_duration`, which the template sets: a rotated key reaches the gateway within that time (spike S9). The rendered file is on an in-memory `emptyDir` and never written to disk.
+
+The holder writes a key with `vault kv put`, or enters it in aisa's admin interface, which writes it with the holder's own Vault token and never shows it again ([`admin-interface.md`](../features/admin-interface.md#7-provider-credentials)).
 
 Where the provider supports it, dynamic credentials are better than static keys, e.g. Azure OpenAI through Vault's Azure secrets engine.
 
